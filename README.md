@@ -7,7 +7,7 @@ Niri 26.04 + Noctalia v5 для CachyOS: бинды из AngelOS-Dotfiles, цв�
 подстраиваются под обои, 2 варианта — 🐾 Vendetta и ✝ Hacker (матрица с крестами),
 GUI-загрузчик видео (yt-dlp/ffmpeg без терминала).
 
-## Установка одной командой
+## Установка
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/delorenzino/vendetta-os/main/bootstrap.sh | bash
