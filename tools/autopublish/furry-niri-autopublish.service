@@ -1,0 +1,8 @@
+[Unit]
+Description=Vendetta OS: publish the owner's changes to their GitHub repository
+After=network-online.target
+
+[Service]
+Type=oneshot
+Nice=19
+ExecStart=%h/.local/bin/furry-niri-publish --auto

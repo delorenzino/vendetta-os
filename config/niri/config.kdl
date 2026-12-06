@@ -1,0 +1,26 @@
+// ────────────── CachyOS Niri + Noctalia Rice ──────────────
+// Based on https://github.com/cachyos/cachyos-niri-noctalia
+// Keybinds adapted from https://github.com/MixaDoDs/AngelOS-Dotfiles
+
+include "./cfg/animation.kdl"
+include "./cfg/autostart.kdl"
+include "./cfg/keybinds.kdl"
+include "./cfg/input.kdl"
+include optional=true "./cfg/keyboard.kdl"
+include "./cfg/display.kdl"
+include "./cfg/layout.kdl"
+include "./cfg/rules.kdl"
+include "./cfg/misc.kdl"
+include optional=true "./cfg/glitch-anim.kdl"
+include optional=true "./cfg/user.kdl"
+
+include "noctalia.kdl"
+
+// ✝ glow, glass hover ring (from the wallpaper colors) — after noctalia.kdl so it wins
+include optional=true "./cfg/switcher-glow.kdl"
+
+// 🪟 solid windows instead of glass (✝ Hub → 🪟): written by furry-niri-glass, absent = glass
+include optional=true "./cfg/solid.kdl"
+
+// 🎮 game mode (Mod+G / auto when a game starts): written by furry-niri-game, absent otherwise
+include optional=true "./cfg/gamemode.kdl"

@@ -1,0 +1,194 @@
+// ────────────── Window & Layer Rules (cachyos-niri-noctalia) ──────────────
+
+window-rule {
+    geometry-corner-radius 16
+    clip-to-geometry true
+}
+
+// ⚡ xray blur: the blurred wallpaper is computed once and reused, instead of re-blurring
+// everything behind every window on every frame. Looks the same, a lot cheaper.
+window-rule {
+    background-effect {
+        blur true
+        xray true
+    }
+}
+
+// Transparency: every window is see-through glass (blur behind), unfocused ones a bit more
+window-rule {
+    opacity 0.86
+}
+
+window-rule {
+    match is-active=false
+    opacity 0.76
+}
+
+// Terminals are already transparent themselves (kitty/alacritty background_opacity)
+window-rule {
+    match app-id=r#"^(kitty|Alacritty|btop-float)$"#
+    opacity 1.0
+}
+
+// Games: no rounded clipping, no blur overhead, no focus ring
+window-rule {
+    match app-id=r#"^steam_app_"#
+    match app-id=r#"^steam_proton$"#
+    match app-id=r#"^gamescope$"#
+    // Roblox on Linux: Stud (player + studio), Sober, the Wine client
+    match app-id=r#"^io\.github\.catpieleaf\.[Ss]tud"#
+    match app-id=r#"^org\.vinegarhq\.(Sober|Vinegar)$"#
+    match app-id=r#"^[Rr]oblox"#
+    match title=r#"(?i)(roblox|studstrap|\bsober\b)"#
+    geometry-corner-radius 0
+    clip-to-geometry false
+    background-effect {
+        blur false
+        xray false
+    }
+    focus-ring { off; }
+    opacity 1.0
+}
+
+// Video players & picture-in-picture stay solid
+window-rule {
+    match app-id=r#"^(mpv|vlc|io\.github\.celluloid_player\.Celluloid|org\.kde\.haruna)$"#
+    match title="^Picture-in-Picture$"
+    match title=r#"^Картинка в картинке$"#
+    opacity 1.0
+}
+
+// Floating Noctalia settings window
+window-rule {
+    match app-id="dev.noctalia.Noctalia"
+    open-floating true
+    default-column-width { fixed 1080; }
+    default-window-height { fixed 920; }
+}
+
+// Floating btop task manager (Ctrl+Shift+Esc)
+window-rule {
+    match app-id=r#"^btop-float$"#
+    open-floating true
+    default-column-width { fixed 1080; }
+    default-window-height { fixed 700; }
+}
+
+// Picture-in-Picture & utility dialogs
+window-rule {
+    match app-id=r#"firefox$"# title="^Picture-in-Picture$"
+    match title=r#"^Картинка в картинке$"#
+    open-floating true
+    default-floating-position x=20 y=20 relative-to="bottom-right"
+}
+
+window-rule {
+    match app-id=r#"^org\.pulseaudio\.pavucontrol$"#
+    match app-id=r#"^pavucontrol$"#
+    match app-id=r#"^org\.telegram\.desktop$"# title="^Media viewer$"
+    open-floating true
+}
+
+// Steam subwindows & notification toasts
+window-rule {
+    match app-id="steam" title="^$"
+    open-floating true
+    min-width 1
+    min-height 1
+}
+
+window-rule {
+    match app-id="steam"
+    exclude title=r#"^[Ss]team$"#
+    open-floating true
+}
+
+window-rule {
+    match app-id="steam" title=r#"^notificationtoasts_\d+_desktop$"#
+    default-floating-position x=10 y=10 relative-to="bottom-right"
+    open-focused false
+}
+
+// Stationary Noctalia wallpaper visible on all workspaces + Overview
+layer-rule {
+    match namespace="^noctalia-wallpaper"
+    match namespace="^mpvpaper$"
+    place-within-backdrop true
+}
+
+layer-rule {
+    match namespace="^noctalia-(bar-[^\"]+|dock|panel|attached-panel)$"  // not osd / notification: their surface is bigger than the card -> a dark box
+    background-effect {
+        xray true   // ⚡ blurred wallpaper is cached: no re-blur every frame
+    }
+}
+
+// 🪟 Frosted-glass blur on desktop widget cards (cached xray blur = low GPU load, matches background_radius = 22.0)
+layer-rule {
+    match namespace="^noctalia-desktop-widget-(clock|weather|calendar|media_player|sysmon|volume|button|label)-"
+    geometry-corner-radius 22
+    background-effect {
+        blur true
+        xray true
+    }
+}
+
+// Transparent overlays (audio visualizer, crest sticker): never draw an empty frosted box when idle
+layer-rule {
+    match namespace="^noctalia-desktop-widget-(audio_visualizer|sticker)-"
+    background-effect {
+        blur false
+    }
+}
+
+layer-rule {
+    match namespace="noctalia-window-switcher"
+    background-effect {
+        blur true
+        xray false
+    }
+}
+
+// ✝ V intro at login: solid, fullscreen
+window-rule {
+    match app-id=r#"^io\.furryniri\.Intro$"#
+    open-fullscreen true
+    opacity 1.0
+}
+
+// ✝ Vendetta Hub (Mod+X)
+window-rule {
+    match app-id=r#"^io\.furryniri\.Hub$"#
+    open-floating true
+    opacity 0.97
+    // size: the Hub picks it itself (1320×820, smaller on small screens)
+}
+
+// ✨ Wallpaper & Effects Studio (✝ Hub → ✨ Студия обоев, Mod+Ctrl+A)
+window-rule {
+    match app-id=r#"^io\.furryniri\.WallFX$"#
+    open-floating true
+    opacity 0.97
+}
+
+// 📶 Wi-Fi Manager (top bar network icon, ✝ Hub → 📶 Wi-Fi, Mod+Alt+I)
+window-rule {
+    match app-id=r#"^io\.furryniri\.WiFi$"#
+    open-floating true
+    opacity 0.94
+}
+
+// Desktop widget layout picker (▦ on the bar, right click)
+window-rule {
+    match app-id=r#"^io\.furryniri\.Widgets$"#
+    open-floating true
+    // size: the picker fits itself to the screen (up to ~1588×736, smaller on small screens)
+}
+
+// Floating FFmpeg & Stream Downloader GUI
+window-rule {
+    match app-id=r#"^io\.furryniri\.FFmpegDownloader$"#
+    open-floating true
+    default-column-width { fixed 660; }
+    default-window-height { fixed 500; }
+}

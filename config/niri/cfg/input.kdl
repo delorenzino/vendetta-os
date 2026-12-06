@@ -1,0 +1,15 @@
+// ────────────── Input Configuration ──────────────
+
+input {
+    // keyboard (languages, repeat): cfg/keyboard.kdl — your own, updates keep it
+
+    touchpad {
+        tap
+        natural-scroll
+        drag-lock
+    }
+
+    // Сразу переключает фокус (и плавно докручивает ленту) просто при наведении мыши без клика
+    focus-follows-mouse
+    workspace-auto-back-and-forth
+}

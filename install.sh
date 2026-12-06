@@ -1,0 +1,451 @@
+#!/usr/bin/env bash
+# ✝ VENDETTA OS — installer for CachyOS / Arch
+# Niri 26.04 + Noctalia v5, binds from AngelOS-Dotfiles, wallpaper-driven colors.
+#
+#   ./install.sh               interactive (choose skin)
+#   ./install.sh --hacker      hacker skin (matrix crosses), no questions
+#   ./install.sh --vendetta    Vendetta look, no questions
+#   ./install.sh --nuclear     ☢ Nuclear Red style, no questions
+#   ./install.sh --no-packages only copy configs
+#   ./install.sh --dry-run     show what would happen, change nothing
+#   ./install.sh --update      reapply configs while keeping display.kdl/user.kdl
+
+set -euo pipefail
+# fd 9 is reserved for installer synchronization; background helpers must not inherit it.
+exec 9>&- 2>/dev/null || true
+
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
+BIN="$HOME/.local/bin"
+APPS="$HOME/.local/share/applications"
+WALL_DIR="$HOME/Pictures/Wallpapers/Furry"
+BACKUP="$HOME/.config-backup-furry-niri-$(date +%Y%m%d-%H%M%S)"
+[[ " $* " == *" --update "* ]] && BACKUP="$HOME/.config-backup-furry-niri-before-update"
+
+SKIN=""
+DO_PKGS=1
+DRY=0
+UPDATE=0
+STATE_DIR="$CFG/furry-niri"
+for a in "$@"; do
+  case "$a" in
+    --hacker) SKIN=hacker; SKIN_FROM_FLAG=1 ;;
+    --vendetta|--furry) SKIN=furry; SKIN_FROM_FLAG=1 ;;
+    --nuclear) SKIN=nuclear; SKIN_FROM_FLAG=1 ;;
+    --no-packages) DO_PKGS=0 ;;
+    --dry-run) DRY=1 ;;
+    --update) UPDATE=1 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    *) echo "unknown option: $a"; exit 1 ;;
+  esac
+done
+
+# ── hacker style ────────────────────────────────────────────
+G=$'\e[1;32m'; g=$'\e[0;32m'; R=$'\e[1;31m'; W=$'\e[1;37m'; D=$'\e[2;32m'; N=$'\e[0m'
+
+matrix_rain() {
+  [[ -t 1 ]] || return 0
+  local cols chars="01アイウエオカキク†ケコサシスセソ✝" i j line
+  cols=$(tput cols 2>/dev/null || echo 80)
+  for ((i = 0; i < 6; i++)); do
+    line=""
+    for ((j = 0; j < cols; j++)); do
+      if ((RANDOM % 4 == 0)); then line+="${chars:RANDOM%${#chars}:1}"; else line+=" "; fi
+    done
+    printf '%s%s%s\n' "$D" "$line" "$N"
+    sleep 0.04
+  done
+}
+
+banner() {
+  clear 2>/dev/null || true
+  matrix_rain
+  cat <<EOF
+${G}
+        ✝                 ███╗   ██╗██╗██████╗ ██╗                 ✝
+       ✝✝✝                ████╗  ██║██║██╔══██╗██║                ✝✝✝
+        ✝     ${W}┌──────┐${G}    ██╔██╗ ██║██║██████╔╝██║    ${W}┌──────┐${G}     ✝
+        ✝     ${W}│ root │${G}    ██║╚██╗██║██║██╔══██╗██║    ${W}│ 0xFF │${G}     ✝
+        ✝     ${W}└──────┘${G}    ██║ ╚████║██║██║  ██║██║    ${W}└──────┘${G}     ✝
+                          ╚═╝  ╚═══╝╚═╝╚═╝  ╚═╝╚═╝
+${R}      ✚ ━━━━━━━━━━━━  F U R R Y   N I R I   R I C E  ━━━━━━━━━━━━ ✚${N}
+${g}          niri + noctalia v5 · AngelOS binds · wallpaper colors${N}
+
+EOF
+}
+
+log()  { printf '%s[ ✝ ]%s %s\n' "$G" "$N" "$*"; }
+ok()   { printf '%s[ OK ]%s %s\n' "$G" "$N" "$*"; }
+warn() { printf '%s[ !! ]%s %s\n' "$R" "$N" "$*"; }
+run()  { if ((DRY)); then printf '%s  > %s%s\n' "$D" "$*" "$N"; else "$@"; fi; }
+
+hack_progress() {
+  local msg="$1" i bar=""
+  [[ -t 1 ]] && ((!DRY)) || { log "$msg"; return; }
+  for ((i = 0; i <= 20; i++)); do
+    bar=$(printf '%*s' "$i" '' | tr ' ' '█')
+    printf '\r%s[ ✝ ]%s %-34s %s[%-20s]%s %3d%%' "$G" "$N" "$msg" "$g" "$bar" "$N" $((i * 5))
+    sleep 0.015
+  done
+  printf '\n'
+}
+
+# ── checks ──────────────────────────────────────────────────
+if ((UPDATE)); then
+  printf '%s✚ ━━━━━━━━━━━  VENDETTA OS · UPDATE  ━━━━━━━━━━━ ✚%s\n\n' "$R" "$N"
+  [[ -z "$SKIN" && -f "$STATE_DIR/skin" ]] && SKIN="$(cat "$STATE_DIR/skin")"
+  [[ -z "$SKIN" ]] && SKIN=furry
+else
+  banner
+fi
+if [[ $EUID -eq 0 ]]; then warn "Запускай НЕ от root (без sudo) — пароль спросят сами."; exit 1; fi
+command -v pacman >/dev/null || { warn "Нужен CachyOS / Arch (pacman)."; exit 1; }
+
+if [[ -z "$SKIN" ]]; then
+  printf '%sВыбери скин:%s\n' "$W" "$N"
+  printf '  %s1)%s 🐾 Vendetta — обои с неоновой сакурой\n' "$G" "$N"
+  printf '  %s2)%s ✝  Hacker  — матрица, светящиеся кресты, зелёный/красный неон\n' "$G" "$N"
+  printf '  %s3)%s ☢  Nuclear Red — ядерно-красный стиль всей системы\n' "$G" "$N"
+  read -rp "$(printf '%sroot@niri:~# %s' "$G" "$N")" choice </dev/tty || choice=1
+  case "$choice" in 2) SKIN=hacker ;; 3) SKIN=nuclear ;; *) SKIN=furry ;; esac
+fi
+ok "Скин: $SKIN"
+if ((DRY)); then warn "DRY-RUN: ничего не меняется"; fi
+
+# ── packages ────────────────────────────────────────────────
+PKGS=(
+  niri noctalia xwayland-satellite xdg-desktop-portal-gnome xdg-desktop-portal-gtk
+  kitty alacritty fuzzel fastfetch btop cava nautilus firefox qt6ct
+  ttf-jetbrains-mono-nerd noto-fonts-cjk breeze-icons adw-gtk-theme wl-clipboard wtype
+  imagemagick yt-dlp ffmpeg python-gobject python-cairo gtk4 gtk4-layer-shell libadwaita libnotify
+  zenity hyprpicker mpvpaper wf-recorder slurp grim cliphist brightnessctl playerctl
+)
+if ((DO_PKGS)); then
+  mapfile -t MISSING < <(pacman -T "${PKGS[@]}" || true)
+  if ((${#MISSING[@]})); then
+    log "Ставлю пакеты: ${MISSING[*]} (pacman спросит пароль)…"
+    # a package problem (no password, cancelled, not in repos) must never stop the update: wallpapers & configs still go on
+    if ! run sudo pacman -S --needed --noconfirm "${MISSING[@]}"; then
+      for p in "${MISSING[@]}"; do run sudo pacman -S --needed --noconfirm "$p" || warn "Не удалось поставить $p — пропускаю"; done
+    fi
+  fi
+  ok "Пакеты: готово"
+fi
+# niri / Noctalia at least as new as the rice owner's: older ones don't know the newer effects and settings
+# (niri even ignores the whole config then). Full system upgrade = the safe way on Arch (no partial upgrades).
+if ((!DRY)) && [[ -t 0 ]] && [[ -f "$SRC/state/current.env" ]]; then
+  NEED_UP=()
+  for pk in niri noctalia; do
+    want="$(sed -n "s/^OWNER_${pk^^}=\"\(.*\)\"/\1/p" "$SRC/state/current.env")"
+    have="$(pacman -Q "$pk" 2>/dev/null | awk '{print $2}')"
+    if [[ -n "$want" && -n "$have" ]] && (( $(vercmp "$have" "$want") < 0 )); then NEED_UP+=("$pk $have → $want"); fi
+  done
+  if ((${#NEED_UP[@]})); then
+    log "Устарели: ${NEED_UP[*]} — обновляю систему (sudo pacman -Syu), иначе не все эффекты заработают…"
+    sudo pacman -Syu --noconfirm || warn "Обновление системы не прошло. Сделай вручную: sudo pacman -Syu"
+  fi
+fi
+
+# the V intro covers the screen at once as a layer above everything with gtk4-layer-shell (without it: a window)
+if ((!DRY)) && [[ -t 0 ]] && [[ ! -e /usr/lib/libgtk4-layer-shell.so ]]; then
+  log "Ставлю gtk4-layer-shell для V-интро (нужен пароль)…"
+  sudo pacman -S --needed --noconfirm gtk4-layer-shell || warn "gtk4-layer-shell не поставился — интро будет обычным окном"
+fi
+# live wallpapers need mpvpaper: always make sure it's there (even with --no-packages)
+if ((!DRY)) && [[ -t 0 ]] && ! command -v mpvpaper >/dev/null; then
+  log "Ставлю mpvpaper для живых обоев (нужен пароль)…"
+  # CachyOS has it in its repo; on plain Arch / EndeavourOS it's in the AUR
+  sudo pacman -S --needed --noconfirm mpvpaper \
+    || { command -v paru >/dev/null && paru -S --needed --noconfirm mpvpaper; } \
+    || { command -v yay >/dev/null && yay -S --needed --noconfirm mpvpaper; } \
+    || warn "mpvpaper не поставился — живые обои не будут работать. Вручную: sudo pacman -S --needed --noconfirm mpvpaper (или paru -S mpvpaper)"
+fi
+
+# ── backup ──────────────────────────────────────────────────
+hack_progress "Бэкап старых конфигов"
+if ((UPDATE)) && ((!DRY)); then rm -rf "$BACKUP"; fi
+run mkdir -p "$BACKUP"
+for d in niri noctalia kitty alacritty fastfetch fuzzel; do
+  if [[ -e "$CFG/$d" ]]; then run cp -a "$CFG/$d" "$BACKUP/"; fi
+done
+ok "Бэкап: $BACKUP"
+
+# Save the current wallpaper before Noctalia sees the new configuration.
+LOCAL_WALL=""
+if ((UPDATE)); then
+  LOCAL_WALL="$(noctalia msg wallpaper-get 2>/dev/null || true)"
+  if [[ ! -f "$LOCAL_WALL" ]]; then
+    LOCAL_WALL="$(cat "$STATE_DIR/last-wallpaper" 2>/dev/null || true)"
+  fi
+fi
+
+# ── configs ─────────────────────────────────────────────────
+hack_progress "Внедряю конфиги"
+run mkdir -p "$CFG" "$BIN" "$APPS" "$WALL_DIR"
+# personal files survive updates: monitor setup, own binds
+KEEP=(niri/cfg/display.kdl niri/cfg/user.kdl niri/cfg/keyboard.kdl)
+KEEP_TMP="$(mktemp -d)"
+# your weather city / °C°F live in noctalia/config.toml: carry them over too
+OLD_PLACE="$(awk '/^\[/{p=($0=="[location]"||$0=="[weather]")} p' "$CFG/noctalia/config.toml" 2>/dev/null || true)"
+for k in "${KEEP[@]}"; do
+  if [[ -f "$CFG/$k" ]]; then mkdir -p "$KEEP_TMP/$(dirname "$k")"; cp -a "$CFG/$k" "$KEEP_TMP/$k"; fi
+done
+for d in niri noctalia kitty alacritty fastfetch fuzzel; do
+  run rm -rf "$CFG/$d"
+  run cp -a "$SRC/config/$d" "$CFG/$d"
+done
+if ((!DRY)); then
+  cp -a "$KEEP_TMP/." "$CFG/" 2>/dev/null || true
+fi
+rm -rf "$KEEP_TMP"
+# Let the bundled widgets and bar take effect while retaining the local theme on update.
+if ((!DRY)); then
+  if ((UPDATE)); then
+    python3 "$SRC/bin/furry-niri-state-clean" --all --keep-theme --keep-widgets >/dev/null 2>&1 || true
+    if [[ -d "$BACKUP/noctalia/palettes" ]]; then
+      cp -r --update=none "$BACKUP/noctalia/palettes/." "$CFG/noctalia/palettes/"
+    fi
+  else
+    python3 "$SRC/bin/furry-niri-state-clean" --all >/dev/null 2>&1 || true
+  fi
+fi
+# desktop widgets: put this machine's monitor name and $HOME in (or drop the file if we can't tell)
+if [[ -z "${NIRI_SOCKET:-}" ]]; then
+  for _s in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/niri.*.sock; do
+    [[ -S "$_s" ]] && { export NIRI_SOCKET="$_s"; break; }
+  done
+fi
+MON="$(niri msg -j outputs 2>/dev/null | python3 -c 'import json,sys; o=json.load(sys.stdin); print(next(iter(o)) if o else "")' 2>/dev/null || true)"
+if [[ -z "$MON" ]]; then
+  for _st in /sys/class/drm/card*-*/status; do
+    if [[ -r "$_st" && "$(cat "$_st" 2>/dev/null || true)" == connected ]]; then
+      MON="$(basename "$(dirname "$_st")" | sed 's/^card[0-9]*-//')"
+      break
+    fi
+  done
+fi
+for DW in "$CFG/noctalia/desktop-widgets.toml" "$CFG/noctalia/owner-settings.toml"; do
+  if ((!DRY)) && [[ -f "$DW" ]]; then
+    sed -i "s#@HOME@#$HOME#g" "$DW"
+    if grep -q "@OUTPUT@" "$DW"; then
+      if [[ -n "$MON" ]]; then sed -i "s/@OUTPUT@/$MON/g" "$DW"
+      else rm -f "$DW"; fi
+    fi
+  fi
+done
+if ((!DRY)) && [[ -n "$OLD_PLACE" ]]; then
+  printf '\n%s\n' "$OLD_PLACE" >> "$CFG/noctalia/config.toml"
+fi
+run mkdir -p "$CFG/kitty/themes" "$CFG/alacritty/themes"
+# empty theme stubs so kitty/alacritty start before noctalia generates colors
+((DRY)) || { [[ -f "$CFG/kitty/themes/noctalia.conf" ]] || : > "$CFG/kitty/themes/noctalia.conf"
+             [[ -f "$CFG/alacritty/themes/noctalia.toml" ]] || : > "$CFG/alacritty/themes/noctalia.toml"; }
+
+hack_progress "Скрипты и программы"
+for f in "$SRC"/bin/*; do if [[ -f "$f" ]]; then run install -m755 "$f" "$BIN/"; fi; done
+if [[ -e "$CFG/systemd/user/furry-niri-autopublish.timer" && -f "$SRC/tools/furry-niri-publish" ]]; then
+  run install -m755 "$SRC/tools/furry-niri-publish" "$BIN/furry-niri-publish"
+fi
+# ✝ notifications are Noctalia's own (animated, wallpaper colors): mako must not grab them at login
+run install -Dm644 "$SRC/config/dbus/fr.emersion.mako.service" "$HOME/.local/share/dbus-1/services/fr.emersion.mako.service"
+if ((!DRY)) && pgrep -x mako >/dev/null 2>&1; then pkill -x mako || true; fi
+# empty mode files, so niri never warns about its optional includes
+if ((!DRY)); then
+  "$BIN/furry-niri-glass" init >/dev/null 2>&1 || true
+  [[ -f "$CFG/niri/cfg/gamemode.kdl" ]] || echo "// 🎮 Vendetta OS game mode is off" > "$CFG/niri/cfg/gamemode.kdl"
+fi
+# Qt apps (KDE Connect, …) without KDE: qt6ct, colored by Noctalia's "qt" template, breeze-dark icons
+if ((!DRY)) && [[ ! -f "$CFG/qt6ct/qt6ct.conf" ]]; then
+  mkdir -p "$CFG/qt6ct"
+  printf '[Appearance]\ncolor_scheme_path=%s\ncustom_palette=true\nicon_theme=breeze-dark\nstandard_dialogs=xdgdesktopportal\nstyle=Fusion\n' \
+    "$CFG/qt6ct/colors/noctalia.conf" > "$CFG/qt6ct/qt6ct.conf"
+fi
+# 📞 Telegram calls crash on niri's Wayland (OpenGL/EGL): Telegram starts through XWayland (furry-niri-telegram off = undo)
+if ((!DRY)); then "$BIN/furry-niri-telegram" --quiet || true; fi
+# ✝ the Vendetta crest: icon of every rice notification
+run install -Dm644 "$SRC/assets/icons/vendetta-niri.png" "$HOME/.local/share/icons/hicolor/256x256/apps/vendetta-niri.png"
+for f in "$SRC"/applications/*.desktop; do
+  ((DRY)) || sed "s#@HOME@#$HOME#g" "$f" > "$APPS/$(basename "$f")"
+done
+
+# Nautilus: right click → Scripts → «Скопировать изображение» (the same as the old Dolphin menu)
+if ((!DRY)); then
+  mkdir -p "$HOME/.local/share/nautilus/scripts"
+  printf '#!/bin/sh\n# Vendetta OS: copy the picture itself into the clipboard (paste with Ctrl+V anywhere)\nset -f\nIFS=\x27\n\x27\nfor f in $NAUTILUS_SCRIPT_SELECTED_FILE_PATHS; do exec "%s/.local/bin/copy-image" "$f"; done\n' "$HOME" \
+    > "$HOME/.local/share/nautilus/scripts/Скопировать изображение"
+  chmod +x "$HOME/.local/share/nautilus/scripts/Скопировать изображение"
+fi
+run mkdir -p "$HOME/.local/share/kio/servicemenus"
+for f in "$SRC"/servicemenus/*.desktop; do
+  if ((!DRY)); then
+    d="$HOME/.local/share/kio/servicemenus/$(basename "$f")"
+    sed "s#@HOME@#$HOME#g" "$f" > "$d"; chmod +x "$d"
+  fi
+done
+
+hack_progress "Загружаю обои"
+for _w in "$SRC"/wallpapers/*.{png,jpg,jpeg,webp} "$SRC"/wallpapers-hacker/*.{png,jpg,jpeg,webp}; do
+  if [[ -f "$_w" ]]; then run cp --update=none "$_w" "$WALL_DIR/"; fi
+done
+# every picture shows in the picker: forget a wallpaper folder the GUI may have saved over ours
+ST="${XDG_STATE_HOME:-$HOME/.local/state}/noctalia/settings.toml"
+if ((!DRY)) && [[ -f "$ST" ]]; then
+  awk '/^\[/{w=($0=="[wallpaper]")} !(w && /^[ \t]*directory[ \t]*=/)' "$ST" > "$ST.tmp" && mv "$ST.tmp" "$ST"
+fi
+echo "  обоев: $(find "$WALL_DIR" -maxdepth 1 -type f \( -name '*.png' -o -name '*.jpg' \) | wc -l)"
+
+if [[ "$SKIN" == nuclear ]]; then
+  DEFAULT_WALL="$WALL_DIR/18-nuclear-core.png"
+elif [[ "$SKIN" == hacker ]]; then
+  DEFAULT_WALL="$WALL_DIR/09-blood-code-cross.png"
+else
+  DEFAULT_WALL="$WALL_DIR/01-twilight-furry-street.png"
+fi
+if ((!DRY)); then
+  sed -i "s#@HOME@#$HOME#g" "$CFG/noctalia/config.toml"
+  # 🔄 wallpaper rotation every 10 min: on, unless THIS PC plays a live video wallpaper (it would change colors under it)
+  python3 - "$CFG/noctalia/config.toml" "$([[ -f "$STATE_DIR/live" ]] && echo false || echo true)" <<'PYTHON' || true
+import re, sys
+p, on = sys.argv[1], sys.argv[2]
+s = open(p).read()
+m = re.search(r"(?ms)^\[wallpaper\.automation\][ \t]*\n(.*?)(?=^\[|\Z)", s)
+if m:
+    body = re.sub(r"(?m)^enabled\s*=.*$", f"enabled            = {on}", m.group(1), count=1)
+    open(p, "w").write(s[: m.start(1)] + body + s[m.end(1):])
+PYTHON
+  mkdir -p "$STATE_DIR"; echo "$SKIN" > "$STATE_DIR/skin"
+fi
+# ── same look as the rice owner: wallpaper + color style (state/current.env) ──
+OWNER_STYLE=""
+if [[ -f "$SRC/state/current.env" ]]; then
+  # shellcheck disable=SC1091
+  source "$SRC/state/current.env"
+  if ((!UPDATE)) && [[ -z "${SKIN_FROM_FLAG:-}" ]]; then
+    if [[ -n "${OWNER_WALLPAPER:-}" && -f "$WALL_DIR/$OWNER_WALLPAPER" ]]; then
+      DEFAULT_WALL="$WALL_DIR/$OWNER_WALLPAPER"
+    fi
+    OWNER_STYLE="${OWNER_STYLE_VALUE:-}"
+    OWNER_LIVE_FILE="${OWNER_LIVE:-}"
+  fi
+fi
+if [[ -f "$LOCAL_WALL" ]]; then DEFAULT_WALL="$LOCAL_WALL"; fi
+if ((!DRY)); then
+  python3 - "$CFG/noctalia/config.toml" "$DEFAULT_WALL" <<'PYTHON'
+import json
+import re
+import sys
+from pathlib import Path
+
+config = Path(sys.argv[1])
+path = json.dumps(sys.argv[2], ensure_ascii=False)
+config.write_text(re.sub(r'(?m)^path = ".*"$', lambda _: f"path = {path}", config.read_text()))
+PYTHON
+fi
+ok "Обои: $(basename "$DEFAULT_WALL")"
+
+# ── cava: Noctalia colors it, but its hook fails when cava has no config yet ──
+if ((!DRY)) && [[ ! -f "$CFG/cava/config" ]]; then
+  mkdir -p "$CFG/cava"
+  printf '[general]\nbars = 0\n\n[color]\ntheme = "noctalia"\n' > "$CFG/cava/config"
+fi
+
+# ── live (video) wallpapers ──
+if [[ -d "$SRC/wallpapers-live" ]]; then
+  run mkdir -p "$HOME/Pictures/Wallpapers/Live"
+  ((DRY)) || cp -r --update=none "$SRC/wallpapers-live/." "$HOME/Pictures/Wallpapers/Live/"
+fi
+
+# ── system color style ──────────────────────────────────
+if ((!DRY)); then
+  mkdir -p "$STATE_DIR"
+  # the wallpaper hook must not treat the installer's own wallpaper-set as "user changed the wallpaper"
+  echo "$DEFAULT_WALL" > "$STATE_DIR/last-wallpaper"
+  if ((UPDATE)) && [[ -s "$STATE_DIR/style" ]]; then
+    "$BIN/furry-niri-color" apply >/dev/null 2>&1 || true
+  elif [[ -n "$OWNER_STYLE" ]]; then
+    echo "$OWNER_STYLE" > "$STATE_DIR/style"
+    "$BIN/furry-niri-color" apply >/dev/null 2>&1 || true
+  elif [[ "$SKIN" == nuclear ]]; then "$BIN/furry-niri-color" nuclear >/dev/null 2>&1 || true
+  else "$BIN/furry-niri-color" wallpaper >/dev/null 2>&1 || true; fi
+fi
+
+# ── fastfetch picture right away (otherwise fastfetch shows the plain distro logo) ──
+if ((!DRY)); then
+  mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}"
+  if bash "$BIN/noctalia-fastfetch-sync" >/dev/null 2>&1; then ok "Картинка для fastfetch готова"; fi
+fi
+
+# ── validate / reload ──────────────────────────────────────
+if ((!DRY)) && command -v niri >/dev/null; then
+  if niri validate -c "$CFG/niri/config.kdl" >/dev/null 2>&1; then
+    ok "niri validate: конфиг без ошибок"
+  else
+    warn "niri validate нашёл ошибку:"; niri validate -c "$CFG/niri/config.kdl" || true
+  fi
+  if [[ -n "${NIRI_SOCKET:-}" ]] && pgrep -x noctalia >/dev/null; then
+    # the config folder was replaced, so make Noctalia re-read everything now
+    "$BIN/furry-niri-widgets" fit >/dev/null 2>&1 || true   # bar fits this screen, nothing under the clock
+    noctalia msg config-reload >/dev/null 2>&1 || true
+    sleep 1
+    noctalia msg wallpaper-set "$DEFAULT_WALL" >/dev/null 2>&1 || true
+    [[ -f "$STATE_DIR/style" ]] && "$BIN/furry-niri-color" apply >/dev/null 2>&1 || true
+    noctalia msg templates-apply >/dev/null 2>&1 || true
+    pkill -USR1 -x kitty 2>/dev/null || true
+    # same live wallpaper as the owner (or none)
+    LIVE="$HOME/Pictures/Wallpapers/Live"
+    if [[ "${OWNER_LIVE_FILE:-}" == anim/* && ! -f "$LIVE/$OWNER_LIVE_FILE" ]]; then  # make the owner's one first (~3 s)
+      "$BIN/furry-niri-animate" --quiet --only "$(basename "$OWNER_LIVE_FILE" .mp4)" >/dev/null 2>&1 || true
+    fi
+    if [[ "${OWNER_LIVE_FILE:-}" == shuffle ]]; then
+      "$BIN/furry-niri-live" shuffle >/dev/null 2>&1 || true
+    elif [[ -n "${OWNER_LIVE_FILE:-}" && -f "$LIVE/$OWNER_LIVE_FILE" ]]; then
+      "$BIN/furry-niri-live" "$LIVE/$OWNER_LIVE_FILE" >/dev/null 2>&1 || true
+    fi
+    ok "Изменения применены сразу — перезаходить не нужно"
+  fi
+fi
+
+# owner's live wallpaper also when installing outside a running session: started at the next login
+if ((!DRY)) && [[ -n "${OWNER_LIVE_FILE:-}" && ! -f "$STATE_DIR/live" ]]; then
+  mkdir -p "$STATE_DIR"
+  if [[ "$OWNER_LIVE_FILE" == shuffle ]]; then echo shuffle; else echo "$HOME/Pictures/Wallpapers/Live/$OWNER_LIVE_FILE"; fi > "$STATE_DIR/live"
+fi
+
+# every wallpaper -> live version, in the background at low priority (≈2 min, only once)
+if ((!DRY)); then setsid -f "$BIN/furry-niri-animate" >/dev/null 2>&1 < /dev/null || true; fi
+# 🎮 restart the game-mode watcher so the running one uses the new code (only inside a real niri session)
+if ((!DRY)) && [[ -S "${NIRI_SOCKET:-}" ]]; then
+  pkill -f "furry-niri-game watch" >/dev/null 2>&1 || true
+  setsid -f "$BIN/furry-niri-game" watch >/dev/null 2>&1 < /dev/null || true
+fi
+# 🎞 clean up any stacked/zombie mpvpaper and restart live-wallpaper guard with the new code
+if ((!DRY)) && [[ -S "${NIRI_SOCKET:-}" ]] && [[ -f "$STATE_DIR/live" ]]; then
+  pkill -f "furry-niri-live guard" >/dev/null 2>&1 || true
+  setsid -f "$BIN/furry-niri-live" reload >/dev/null 2>&1 < /dev/null || true
+  setsid -f "$BIN/furry-niri-live" guard >/dev/null 2>&1 < /dev/null || true
+fi
+# ✝ the Hub waits in the background (opens instantly): restart it with the new code
+if ((!DRY)) && [[ -S "${NIRI_SOCKET:-}" ]]; then
+  pkill -f "bin/furry-niri-h[u]b" >/dev/null 2>&1 || true
+  setsid -f "$BIN/furry-niri-hub" daemon >/dev/null 2>&1 < /dev/null || true
+fi
+
+cat <<EOF
+
+${R}      ✚ ━━━━━━━━━━━━━━━━━━━━  ACCESS GRANTED  ━━━━━━━━━━━━━━━━━━━━ ✚${N}
+
+${W}Дальше:${N} выйди из сессии → на экране входа выбери ${G}Niri${N} → войди.
+Монитор (частота/разрешение): ${g}~/.config/niri/cfg/display.kdl${N}  (смотри ${g}niri msg outputs${N})
+
+${W}Главные клавиши${N} (Mod = Win):
+  ${G}Mod+Space${N}  лаунчер          ${G}Mod+T${N}  терминал        ${G}Mod+B${N} браузер
+  ${G}Mod+E${N}      файлы            ${G}Mod+Q${N}  закрыть окно    ${G}Mod+Tab${N} обзор
+  ${G}Mod+Ctrl+W${N} выбор обоев (цвета системы подстроятся)  ${G}Mod+V${N} буфер обмена
+  ${G}Mod+S${N}      центр управления ${G}Mod+Shift+S${N} скриншот  ${G}Mod+Alt+L${N} блокировка
+  ${G}Mod+/${N}      все клавиши
+  Картинки: ПКМ по файлу в Nautilus → Сценарии → «Скопировать изображение», ${G}Mod+V${N} — история (и картинки)
+  ${G}Mod+Ctrl+P${N} / кнопка 🎨 на панели — цвет системы (любой, пипетка с обоев)
+  ${G}Mod+Ctrl+N${N} — ☢ Nuclear Red ↔ цвета из обоев
+  ${G}🌐 на панели${N} — языки: переключить, добавить любой, убрать (Alt+Shift — переключение)
+  Загрузчик видео: в лаунчере ищи «${G}FFmpeg Загрузчик${N}»
+EOF
