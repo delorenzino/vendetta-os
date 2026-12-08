@@ -48,7 +48,7 @@
     {
       "type": "os",
       "key": "{#35}│ {#36}󰣇 {#37}os     ",
-      "format": "{pretty-name}"
+      "format": "Vendetta OS"
     },
     {
       "type": "kernel",

@@ -48,7 +48,7 @@
     {
       "type": "os",
       "key": "{#38;2;112;176;230}│ {#38;2;121;125;221}󰣇 {#38;2;229;241;250}os     ",
-      "format": "{pretty-name}"
+      "format": "Vendetta OS"
     },
     {
       "type": "kernel",

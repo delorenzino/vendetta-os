@@ -17,7 +17,7 @@ import sys
 CFG = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
 OFF = os.path.join(CFG, "furry-niri", "intro-off")
 CREST = os.path.join(CFG, "noctalia", "stickers", "vendetta-crest.png")
-TITLE = "† VENDETTA NIRI †"  # † (dagger) exists in every font, ✝ does not
+TITLE = "† VENDETTA OS †"  # † (dagger) exists in every font, ✝ does not
 TOTAL = 4.2  # seconds, fade-out included
 def accent_color():
     meta = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
