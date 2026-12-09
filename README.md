@@ -24,7 +24,7 @@ Vendetta OS объединяет строгую надёжность и высо
 curl -fsSL https://raw.githubusercontent.com/delorenzino/vendetta-os/main/bootstrap.sh | bash
 ```
 
-Варианты оформления: 🐾 Vendetta, ✝ Hacker, ☢ Nuclear Red (`--vendetta`, `--hacker`, `--nuclear`).
+Варианты оформления: Vendetta, ✝ Hacker, ☢ Nuclear Red (`--vendetta`, `--hacker`, `--nuclear`).
 
 Сразу хакерский скин без вопросов:
 
