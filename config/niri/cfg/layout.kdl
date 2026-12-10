@@ -26,5 +26,16 @@ layout {
         off
     }
 
+    // Мягкое свечение вокруг окон; у полноэкранных окон за пределами экрана его не видно.
+    shadow {
+        on
+        softness 24
+        spread 2
+        offset x=0 y=0
+        draw-behind-window false
+        color "#ee2b4a50"
+        inactive-color "#ee2b4a28"
+    }
+
     struts {}
 }

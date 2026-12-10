@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# ✝ Vendetta OS — health check: sound, network, Wi-Fi, Bluetooth, graphics, firmware, services, login,
+# and whether removing KDE Plasma would take anything important with it. Changes nothing.
+#
+#   vendetta-doctor        print the report and save it next to Vendetta OS (doctor-report.txt)
+set -uo pipefail
+
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
+SRC="$(cat "$CFG/furry-niri/src" 2>/dev/null || true)"
+[[ -d "$SRC" ]] || SRC="$HOME"
+OUT="$SRC/doctor-report.txt"
+G=$'\e[1;32m'; R=$'\e[1;31m'; Y=$'\e[1;33m'; W=$'\e[1;37m'; N=$'\e[0m'
+PROBLEMS=0
+WARNINGS=0
+
+exec > >(tee >(sed 's/\x1b\[[0-9;]*m//g' > "$OUT")) 2>&1
+
+sec()  { printf '\n%s── %s ──%s\n' "$W" "$*" "$N"; }
+good() { printf '  %s✔%s %s\n' "$G" "$N" "$*"; }
+bad()  { printf '  %s✖%s %s\n' "$R" "$N" "$*"; PROBLEMS=$((PROBLEMS + 1)); }
+note() { printf '  %s!%s %s\n' "$Y" "$N" "$*"; WARNINGS=$((WARNINGS + 1)); }
+info() { printf '    %s\n' "$*"; }
+has()  { pacman -Q "$1" >/dev/null 2>&1; }
+svc()  { systemctl is-active "$1" 2>/dev/null; }
+usvc() { systemctl --user is-active "$1" 2>/dev/null; }
+pkg_check() { local p; for p in "$@"; do if has "$p"; then good "$p"; else bad "$p не установлен"; fi; done; }
+kdrv() { lspci -k 2>/dev/null | grep -A3 -Ei "$1" | grep -E 'Kernel driver in use|Kernel modules' | sed 's/^\s*//' | sort -u; }
+
+printf '%s✝ VENDETTA OS · проверка системы%s  (%s)\n' "$W" "$N" "$(date '+%F %T')"
+printf 'Ядро: %s · %s\n' "$(uname -r)" "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-?}")"
+
+sec "Оборудование"
+lspci -nn 2>/dev/null | grep -Ei 'vga|3d|display|audio|network|ethernet|wireless|bluetooth' | sed 's/^/    /' \
+  || note "lspci нет (sudo pacman -S pciutils)"
+lsusb 2>/dev/null | grep -Ei 'bluetooth|wireless|wlan|audio' | sed 's/^/    usb: /'
+
+sec "Звук"
+pkg_check pipewire pipewire-pulse wireplumber pipewire-alsa alsa-ucm-conf
+for u in pipewire pipewire-pulse wireplumber; do
+  [[ "$(usvc $u)" == active ]] && good "служба $u работает" || bad "служба $u не запущена (systemctl --user enable --now $u)"
+done
+if [[ -r /proc/asound/cards ]] && grep -q '\[' /proc/asound/cards; then
+  good "звуковые карты:"; sed 's/^/    /' /proc/asound/cards | grep '\['
+else
+  bad "ядро не видит ни одной звуковой карты"
+fi
+ad="$(kdrv 'audio device')"
+[[ -n "$ad" ]] && info "драйвер: $(echo "$ad" | tr '\n' ' ')"
+if grep -qi sof <<<"$ad"; then
+  has sof-firmware && good "sof-firmware (нужна этому ноутбуку)" || bad "sof-firmware нет — без неё ноутбук без звука (sudo pacman -S sof-firmware)"
+fi
+if command -v wpctl >/dev/null; then
+  sinks="$(wpctl status 2>/dev/null | sed -n '/Sinks:/,/Sources:/p' | grep -E '[0-9]+\.' || true)"
+  if [[ -n "$sinks" ]]; then good "выходы звука:"; sed 's/^/    /' <<<"$sinks"
+  else bad "PipeWire не видит ни одного выхода звука"; fi
+  def="$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -m1 'node.description' | cut -d'"' -f2)"
+  [[ -n "$def" ]] && info "по умолчанию: $def"
+  vol="$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null)"
+  [[ "$vol" == *MUTED* ]] && note "звук выключен (mute): $vol"
+fi
+
+sec "Сеть и Wi-Fi"
+pkg_check networkmanager
+[[ "$(svc NetworkManager)" == active ]] && good "NetworkManager работает" || bad "NetworkManager не запущен (sudo systemctl enable --now NetworkManager)"
+for other in systemd-networkd iwd dhcpcd; do
+  [[ "$(svc $other)" == active ]] && note "$other тоже работает — два менеджера сети могут мешать друг другу"
+done
+if command -v nmcli >/dev/null; then
+  nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | grep -v '^lo:' | sed 's/^/    /'
+  nmcli radio wifi 2>/dev/null | grep -q enabled || note "Wi-Fi выключен (nmcli radio wifi on)"
+fi
+nd="$(kdrv 'network controller|wireless')"
+[[ -n "$nd" ]] && info "драйвер Wi-Fi: $(echo "$nd" | tr '\n' ' ')"
+if lspci -nn 2>/dev/null | grep -Ei 'network|wireless' | grep -qv 'Ethernet' && ! grep -q 'in use' <<<"$nd"; then
+  bad "Wi-Fi адаптер есть, но драйвер не загружен (нужна прошивка: linux-firmware / broadcom-wl?)"
+fi
+ping -c1 -W3 archlinux.org >/dev/null 2>&1 && good "интернет есть" || note "archlinux.org не отвечает (нет интернета?)"
+
+sec "Bluetooth"
+if lspci 2>/dev/null | grep -qi bluetooth || lsusb 2>/dev/null | grep -qi bluetooth || [[ -d /sys/class/bluetooth ]]; then
+  pkg_check bluez bluez-utils
+  [[ "$(svc bluetooth)" == active ]] && good "служба bluetooth работает" || bad "bluetooth не запущен (sudo systemctl enable --now bluetooth)"
+  rfkill list bluetooth 2>/dev/null | grep -q 'Soft blocked: yes' && note "Bluetooth заблокирован (rfkill unblock bluetooth)"
+else
+  info "Bluetooth-адаптера нет"
+fi
+
+sec "Видеокарта"
+bash "$(dirname "$(readlink -f "$0")")/vendetta-drivers" check 2>/dev/null && good "драйвер видеокарты на месте" \
+  || bad "драйвера видеокарты нет (✝ Hub → 🎮 Игры и драйверы)"
+vd="$(kdrv 'vga|3d controller|display controller')"
+[[ -n "$vd" ]] && info "$(echo "$vd" | tr '\n' ' ')"
+grep -q 'in use: nouveau' <<<"$vd" && note "NVIDIA работает на nouveau (медленно) — поставь драйвер NVIDIA"
+if command -v vulkaninfo >/dev/null; then
+  vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverName' | sed 's/^\s*/    vulkan: /'
+else
+  info "vulkaninfo нет (sudo pacman -S vulkan-tools — чтобы проверить Vulkan)"
+fi
+pacman-conf --repo-list 2>/dev/null | grep -qx multilib && good "multilib (32-бит для игр) включён" || note "multilib выключен — Steam не поставится (Hub → 🎮 включит сам)"
+
+sec "Прошивки"
+pkg_check linux-firmware
+for k in /usr/lib/modules/*/pkgbase; do [[ -f "$k" ]] && info "ядро: $(cat "$k")"; done
+
+sec "Батарея, питание, яркость"
+if ls /sys/class/power_supply/BAT* >/dev/null 2>&1; then
+  pkg_check upower
+  has power-profiles-daemon && { [[ "$(svc power-profiles-daemon)" == active ]] && good "режимы питания работают" || bad "power-profiles-daemon не запущен"; }
+  ls /sys/class/backlight/* >/dev/null 2>&1 && good "яркость экрана регулируется" || note "нет /sys/class/backlight — яркость кнопками может не работать"
+else
+  info "батареи нет (ПК)"
+fi
+
+sec "Рабочий стол"
+pkg_check niri noctalia xdg-desktop-portal xdg-desktop-portal-gnome polkit gnome-keyring noto-fonts-emoji
+pgrep -x noctalia >/dev/null && good "Noctalia (панель) работает" || note "Noctalia не запущена (проверка не из сессии niri?)"
+[[ -d "$HOME/Pictures" || -n "$(xdg-user-dir PICTURES 2>/dev/null)" ]] && good "папки пользователя есть" || bad "нет папок ~/Pictures и т.д. (xdg-user-dirs-update)"
+
+sec "Вход в систему"
+dm="$(basename "$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || echo none)" .service)"
+case "$dm" in
+  greetd) grep -q vendetta-greeter /etc/greetd/config.toml 2>/dev/null && good "экран входа Vendetta (greetd)" || note "greetd, но не экран Vendetta" ;;
+  sddm|plasmalogin*|plasma-login*) bad "экран входа KDE ($dm) — без Plasma будет чёрный экран: vendetta-login install" ;;
+  *) note "экран входа: $dm" ;;
+esac
+if [[ -f /etc/pam.d/greetd ]]; then
+  grep -q pam_gnome_keyring /etc/pam.d/greetd && good "пароль входа открывает связку ключей" || bad "связка ключей не открывается при входе: vendetta-login update"
+  if grep -q 'pam_kwallet5' /etc/pam.d/greetd && [[ ! -e /usr/lib/security/pam_kwallet5.so ]]; then
+    note "в /etc/pam.d/greetd осталась строка KWallet, а KWallet удалён: sudo sed -i '/pam_kwallet5.so.*# vendetta-login\$/d' /etc/pam.d/greetd"
+  fi
+fi
+
+sec "Если удалить KDE Plasma"
+KDE="$( { pacman -Qgq plasma kde-applications 2>/dev/null
+          pacman -Qq | grep -Ex 'plasma-meta|kde-applications-meta|cachyos-kde-settings|sddm|sddm-kcm|plasma-login-manager|kwallet-pam|breeze|breeze-gtk|kwallet|kwalletmanager|kio|kio-extras|dolphin|konsole|kate|ark|gwenview|okular|spectacle|kdeconnect' ; } | sort -u)"
+if [[ -z "$KDE" ]]; then
+  good "KDE Plasma не установлена"
+else
+  info "пакетов KDE (Plasma и приложения): $(wc -l <<<"$KDE")"
+  CRIT='^(pipewire.*|wireplumber|alsa-.*|sof-firmware|linux-firmware.*|networkmanager|wpa_supplicant|iwd|bluez.*|mesa|lib32-mesa|vulkan-.*|lib32-vulkan-.*|nvidia.*|lib32-nvidia.*|intel-media-driver|greetd|niri|noctalia|xwayland-satellite|nautilus|kitty|breeze-icons|qt6ct|qt6-wayland|xdg-desktop-portal.*|polkit|gnome-keyring|upower|power-profiles-daemon|python-gobject|gtk4|mpvpaper|ffmpeg|adwaita-cursors|noto-fonts.*)$'
+  # 1) important packages that pacman keeps only "as a dependency" — removing KDE could take them away
+  RISK="$(pacman -Qqd 2>/dev/null | grep -Ex "$CRIT" | grep -vxF -f <(printf '%s\n' "$KDE") || true)"
+  if [[ -n "$RISK" ]]; then
+    bad "стоят «как зависимость» и могут уйти вместе с KDE: $(tr '\n' ' ' <<<"$RISK")"
+    info "защитить: sudo pacman -D --asexplicit $(tr '\n' ' ' <<<"$RISK")"
+  else
+    good "всё важное (звук, сеть, драйверы, niri, Noctalia, вход) не зависит от KDE — не удалится"
+  fi
+  # 2) non-KDE programs that need KDE packages: pacman will refuse to remove KDE until they go too
+  NEED=""
+  while read -r k; do
+    req="$(LC_ALL=C pacman -Qi "$k" 2>/dev/null | sed -n 's/^Required By *: //p' | tr ' ' '\n' | grep -v -e '^None$' -e '^$' || true)"
+    for r in $req; do
+      grep -qxF "$r" <<<"$KDE" || NEED+="$r ($k)"$'\n'
+    done
+  done <<<"$KDE"
+  NEED="$(sort -u <<<"$NEED" | grep -v '^$' || true)"
+  if [[ -n "$NEED" ]]; then
+    note "эти программы не из KDE, но используют его части — при удалении KDE pacman снесёт и их (или откажется):"
+    sed 's/^/      /' <<<"$NEED" | head -25
+  else
+    good "ни одна программа вне KDE не держится за KDE"
+  fi
+  # 3) your cursor theme from KDE
+  cur="$(sed -n 's/.*"theme": *"\([^"]*\)".*/\1/p' "$CFG/furry-niri/mouse.json" 2>/dev/null)"
+  if [[ "$cur" == breeze* || "$cur" == Breeze* ]] || { [[ -z "$cur" || "$cur" == auto ]] && [[ -d /usr/share/icons/breeze_cursors ]]; }; then
+    note "курсор сейчас из темы KDE (Breeze) — после удаления станет Adwaita; похожие без KDE: Bibata, Phinger (🖱 Мышь и действия → Скачать)"
+  fi
+fi
+
+printf '\n%s══ Итог: проблем — %d, предупреждений — %d ══%s\n' "$W" "$PROBLEMS" "$WARNINGS" "$N"
+printf 'Отчёт сохранён: %s\n' "$OUT"

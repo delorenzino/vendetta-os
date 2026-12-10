@@ -1,0 +1,612 @@
+#!/usr/bin/env python3
+"""✝ Vendetta OS — mouse, touchpad & cursor (✝ Hub → ⚙ Настройки системы → 🖱 Мышь и курсор).
+
+  vendetta-mouse apply              write everything from the settings (niri + GTK + cursor)
+  vendetta-mouse cursor [#hex]      rebuild the cursor (the wallpaper hook passes the system color)
+  vendetta-mouse themes             cursor themes on this computer
+  vendetta-mouse download <id>      download a cursor theme from the internet (see `catalog`)
+  vendetta-mouse catalog            what can be downloaded
+  vendetta-mouse install <archive>  install a cursor theme from a .tar.gz / .tar.xz / .zip
+
+Settings: ~/.config/furry-niri/mouse.json · niri: ~/.config/niri/cfg/mouse.kdl (written by this tool)
+"""
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+HOME = os.path.expanduser("~")
+CFG = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+DATA = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
+CACHE = os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache")
+ST = os.path.join(CFG, "furry-niri")
+SETTINGS = os.path.join(ST, "mouse.json")
+NIRI_FILE = os.path.join(CFG, "niri", "cfg", "mouse.kdl")
+NIRI_MAIN = os.path.join(CFG, "niri", "config.kdl")
+META = os.path.join(CACHE, "noctalia-fastfetch-meta.env")
+ICONS = os.path.join(DATA, "icons")
+THEME_DIRS = [ICONS, os.path.join(HOME, ".icons"), "/usr/local/share/icons", "/usr/share/icons"]
+OUR = "Vendetta-Dynamic"  # stable name (apps that read ~/.icons/default); the real files go to Vendetta-Cursor-1/2
+
+DEFAULTS = {
+    "theme": "auto",            # auto (Breeze if there, else Adwaita) | any installed cursor theme
+    "color_mode": "system",     # system (follows the wallpaper colors) | custom | original
+    "color": "#ff2442",
+    "size": 24,
+    "hide_typing": False,       # hide while typing
+    "hide_after": 0,            # seconds without moving → hide (0 = never)
+    "mouse_speed": 0.0,         # -1 … 1
+    "mouse_accel": True,        # pointer acceleration (adaptive) or flat
+    "mouse_scroll": 1.0,        # 0.2 … 3
+    "mouse_natural": False,
+    "left_handed": False,
+    "focus_follows_mouse": True,
+    "tp_tap": True,
+    "tp_natural": True,
+    "tp_speed": 0.0,
+    "tp_scroll": 1.0,
+    "tp_dwt": True,             # touchpad off while typing
+    "tp_drag_lock": True,
+    "tp_off_with_mouse": False,
+}
+
+# downloadable cursor themes: GitHub releases, the archive is picked by name pattern from the latest release
+CATALOG = [
+    ("bibata", "Bibata", "плавные современные курсоры: Modern / Original, тёмные и светлые",
+     "ful1e5/Bibata_Cursor", r"^Bibata\.tar\.(xz|gz)$|^Bibata-(Modern|Original)-(Classic|Ice|Amber)\.tar\.(xz|gz)$"),
+    ("google", "Google Dot", "курсоры в стиле Android / ChromeOS",
+     "ful1e5/Google_Cursor", r"^GoogleDot-[A-Za-z]+\.tar\.(xz|gz)$"),
+    ("fuchsia", "Fuchsia", "курсоры Google Fuchsia — простые и чёткие",
+     "ful1e5/fuchsia-cursor", r"^Fuchsia[A-Za-z-]*\.tar\.(xz|gz)$"),
+    ("phinger", "Phinger", "аккуратные минималистичные курсоры, тёмные и светлые",
+     "phisch/phinger-cursors", r"^phinger-cursors(-variants)?\.tar\.(bz2|xz|gz)$"),
+    ("catppuccin", "Catppuccin", "пастельные курсоры (Mocha), с цветными акцентами",
+     "catppuccin/cursors", r"^catppuccin-mocha-(dark|red|mauve|pink|blue|green)-cursors\.zip$"),
+]
+
+
+# ── settings ─────────────────────────────────────────────────────────────────
+def load():
+    s = dict(DEFAULTS)
+    try:
+        raw = json.load(open(SETTINGS, encoding="utf-8"))
+        if isinstance(raw, dict):
+            for k, d in DEFAULTS.items():
+                if k in raw and isinstance(raw[k], type(d)) or (k in raw and isinstance(d, float)
+                                                               and isinstance(raw[k], (int, float))):
+                    s[k] = raw[k]
+    except (OSError, ValueError):
+        pass
+    s["size"] = max(16, min(96, int(s["size"])))
+    s["hide_after"] = max(0, min(600, int(s["hide_after"])))
+    for k, lo, hi in (("mouse_speed", -1, 1), ("tp_speed", -1, 1), ("mouse_scroll", 0.1, 5), ("tp_scroll", 0.1, 5)):
+        s[k] = max(lo, min(hi, float(s[k])))
+    if s["color_mode"] not in ("system", "custom", "original"):
+        s["color_mode"] = "system"
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", s["color"]):
+        s["color"] = DEFAULTS["color"]
+    return s
+
+
+def save(s):
+    os.makedirs(ST, exist_ok=True)
+    tmp = SETTINGS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({k: s.get(k, d) for k, d in DEFAULTS.items()}, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, SETTINGS)
+
+
+def system_color():
+    try:
+        for line in open(META, encoding="utf-8"):
+            if line.startswith("PRIMARY_HEX="):
+                v = line.split("=", 1)[1].strip().strip('"').strip("'")
+                if re.fullmatch(r"#?[0-9a-fA-F]{6}", v):
+                    return "#" + v.lstrip("#").lower()
+    except OSError:
+        pass
+    return "#ff2442"
+
+
+# ── cursor themes ───────────────────────────────────────────────────────────
+def theme_dir(name):
+    for d in THEME_DIRS:
+        p = os.path.join(d, name)
+        if os.path.isdir(os.path.join(p, "cursors")):
+            return p
+    return None
+
+
+def pretty_name(path):
+    try:
+        for line in open(os.path.join(path, "index.theme"), encoding="utf-8", errors="replace"):
+            if line.startswith("Name="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return os.path.basename(path)
+
+
+def themes():
+    """[(name, title, path)] of installed cursor themes (ours excluded)."""
+    seen, out = set(), []
+    for d in THEME_DIRS:
+        try:
+            names = sorted(os.listdir(d), key=str.lower)
+        except OSError:
+            continue
+        for n in names:
+            if n in seen or n.startswith(("Vendetta-Cursor", OUR)) or n == "default":
+                continue
+            p = os.path.join(d, n)
+            if os.path.isdir(os.path.join(p, "cursors")) and os.listdir(os.path.join(p, "cursors")):
+                seen.add(n)
+                out.append((n, pretty_name(p), p))
+    return out
+
+
+def resolve_theme(name):
+    if name and name != "auto" and theme_dir(name):
+        return name
+    for n in ("breeze_cursors", "Adwaita"):
+        if theme_dir(n):
+            return n
+    t = themes()
+    return t[0][0] if t else None
+
+
+# ── Xcursor files: read / tint / write ──────────────────────────────────────
+def read_xcursor(data):
+    """→ (header bytes, [(subtype, w, h, xhot, yhot, delay, pixels bytearray BGRA premultiplied)])"""
+    if len(data) < 16 or data[:4] != b"Xcur":
+        return None
+    hsize, _ver, n = struct.unpack_from("<III", data, 4)
+    imgs = []
+    for i in range(n):
+        typ, sub, pos = struct.unpack_from("<III", data, hsize + i * 12)
+        if typ != 0xfffd0002 or pos + 36 > len(data):
+            continue
+        csize, _t, nominal, _v, w, h, xh, yh, delay = struct.unpack_from("<IIIIIIIII", data, pos)
+        px = data[pos + csize:pos + csize + w * h * 4]
+        if len(px) == w * h * 4:
+            imgs.append((nominal, w, h, xh, yh, delay, bytearray(px)))
+    return imgs
+
+
+def write_xcursor(imgs):
+    n = len(imgs)
+    out = bytearray(b"Xcur" + struct.pack("<III", 16, 0x10000, n))
+    pos = 16 + n * 12
+    toc, body = bytearray(), bytearray()
+    for nominal, w, h, xh, yh, delay, px in imgs:
+        toc += struct.pack("<III", 0xfffd0002, nominal, pos + len(body))
+        body += struct.pack("<IIIIIIIII", 36, 0xfffd0002, nominal, 1, w, h, xh, yh, delay) + px
+    return bytes(out + toc + body)
+
+
+def body_kind(imgs, theme=""):
+    """What the cursor body is: "dark" (with a light outline), "light" (with a dark outline) or "color"."""
+    tot = dark = colored = 0
+    lum_sum = 0.0
+    for _n, w, h, _x, _y, _d, px in imgs[:1]:
+        for p in range(0, len(px), 4):
+            b, g, r, a = px[p:p + 4]
+            if a > 200:
+                k = 255.0 / a
+                ur, ug, ub = r * k, g * k, b * k
+                lum = 0.299 * ur + 0.587 * ug + 0.114 * ub
+                tot += 1
+                dark += lum < 128
+                if max(ur, ug, ub) - min(ur, ug, ub) > 60:
+                    colored += 1
+                    lum_sum += lum
+    if tot and colored * 2 >= tot:
+        return "color", lum_sum / max(1, colored)
+    n = theme.lower()
+    if re.search(r"white|ice|light|snow", n):   # white body with a thick dark ring (Google Dot White …)
+        return "light", 0
+    if re.search(r"black|dark|classic", n):
+        return "dark", 0
+    return ("dark" if tot == 0 or dark * 2 >= tot else "light"), 0
+
+
+def has_own_colors(imgs):
+    """Colored / animated cursors (busy spinner, progress…): recoloring half of them makes a mess — keep as is."""
+    frames = {}
+    for im in imgs:
+        frames[im[0]] = frames.get(im[0], 0) + 1
+    if max(frames.values() or [1]) > 1:  # animation
+        return True
+    tot = col = 0
+    for _n, _w, _h, _x, _y, _d, px in imgs[:1]:
+        for p in range(0, len(px), 4):
+            b, g, r, a = px[p:p + 4]
+            if a > 160:
+                k = 255.0 / a
+                tot += 1
+                col += (max(r, g, b) - min(r, g, b)) * k > 60
+    return tot > 0 and col / tot > 0.06
+
+
+def tint(imgs, color, kind):
+    """Recolor the body of the cursor, keep outline / shading / shadow (pixels are premultiplied BGRA)."""
+    kind, avg = kind if isinstance(kind, tuple) else (kind, 0)
+    dark_body = kind == "dark"
+    cr, cg, cb = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    clum = 0.299 * cr + 0.587 * cg + 0.114 * cb
+    # a light color on a light outline (or dark on dark) would melt together: flip the outline then
+    flip = (kind == "dark" and clum > 165) or (kind == "light" and clum < 90)
+    for _n, _w, _h, _x, _y, _d, px in imgs:
+        for p in range(0, len(px), 4):
+            b, g, r, a = px[p:p + 4]
+            if a < 96:  # soft shadow / glow around the cursor: leave as is
+                continue
+            k = 255.0 / a
+            ur, ug, ub = r * k, g * k, b * k
+            lum = 0.299 * ur + 0.587 * ug + 0.114 * ub
+            sat = max(ur, ug, ub) - min(ur, ug, ub)
+            m = a / 255.0
+            if kind == "color":  # colored theme (Fuchsia …): swap its color for ours, keep the shading
+                if sat <= 60:
+                    continue
+                f = min(1.25, lum / avg) if avg else 1.0
+            elif sat > 60:  # colored details (busy spinner, status dots): keep
+                continue
+            elif dark_body and lum < 110:
+                f = 0.9 + 0.1 * lum / 110         # keep a little of the shading
+            elif not dark_body and lum > 150:
+                f = lum / 255
+            else:
+                if flip and (lum >= 150 if dark_body else lum <= 110):
+                    o = 26 if dark_body else 250
+                    px[p:p + 3] = bytes((int(o * m), int(o * m), int(o * m)))
+                continue
+            px[p:p + 3] = bytes((min(255, int(cb * f * m)), min(255, int(cg * f * m)), min(255, int(cr * f * m))))
+    return imgs
+
+
+def cursor_file(theme, name):
+    d = theme_dir(theme)
+    if not d:
+        return None
+    for n in (name, {"default": "left_ptr", "pointer": "hand2", "text": "xterm", "wait": "watch"}.get(name, name)):
+        p = os.path.join(d, "cursors", n)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def preview(theme, name, mode, color, size=48):
+    """One cursor image as straight RGBA (w, h, bytes) with the chosen color applied — for the settings window."""
+    p = cursor_file(theme, name)
+    if not p:
+        return None
+    try:
+        imgs = read_xcursor(open(p, "rb").read())
+    except OSError:
+        return None
+    if not imgs:
+        return None
+    if mode != "original":
+        kind = body_kind(imgs, theme)
+        if kind[0] == "color" or not has_own_colors(imgs):
+            imgs = tint(imgs, color, kind)
+    nominal, w, h, _x, _y, _d, px = min(imgs, key=lambda im: abs(im[0] - size))
+    out = bytearray(len(px))
+    for i in range(0, len(px), 4):
+        b, g, r, a = px[i:i + 4]
+        k = 255.0 / a if a else 0
+        out[i:i + 4] = bytes((min(255, int(r * k)), min(255, int(g * k)), min(255, int(b * k)), a))
+    return w, h, bytes(out)
+
+
+def pick_sizes(imgs, size):
+    """Only the size you chose and the double one (sharp on HiDPI): 10× less work than every size."""
+    have = sorted({im[0] for im in imgs})
+    if not have:
+        return imgs
+    keep = {min(have, key=lambda n: abs(n - size)), min(have, key=lambda n: abs(n - size * 2))}
+    return [im for im in imgs if im[0] in keep]
+
+
+def build_cursor(s, color=None):
+    """Write the cursor theme for these settings. Returns the theme name to use."""
+    base = resolve_theme(s["theme"])
+    if not base:
+        return None
+    src = os.path.join(theme_dir(base), "cursors")
+    mode = s["color_mode"]
+    col = s["color"] if mode == "custom" else (color or system_color())
+    # alternate between two names: niri / GTK reload a cursor only when its theme name changes
+    cur = current_name()
+    new = "Vendetta-Cursor-2" if cur == "Vendetta-Cursor-1" else "Vendetta-Cursor-1"
+    dst_theme = os.path.join(ICONS, new)
+    dst = os.path.join(dst_theme, "cursors")
+    shutil.rmtree(dst_theme, ignore_errors=True)
+    os.makedirs(dst, exist_ok=True)
+    dark = None
+    links = []
+    for name in sorted(os.listdir(src)):
+        p = os.path.join(src, name)
+        if os.path.islink(p):
+            links.append((name, os.readlink(p)))
+            continue
+        try:
+            data = open(p, "rb").read()
+        except OSError:
+            continue
+        imgs = read_xcursor(data)
+        if imgs is None:
+            continue
+        imgs = pick_sizes(imgs, s["size"])
+        if mode != "original":
+            if dark is None:
+                ref = cursor_file(base, "default") or p
+                ref_imgs = read_xcursor(open(ref, "rb").read()) or imgs
+                dark = body_kind(ref_imgs, base)
+            if dark[0] == "color" or not has_own_colors(imgs):
+                imgs = tint(imgs, col, dark)
+        with open(os.path.join(dst, name), "wb") as f:
+            f.write(write_xcursor(imgs))
+    for name, target in links:  # aliases (hand1 → hand2 …)
+        if not os.path.exists(os.path.join(dst, name)):
+            try:
+                os.symlink(os.path.basename(target), os.path.join(dst, name))
+            except OSError:
+                pass
+    with open(os.path.join(dst_theme, "index.theme"), "w") as f:
+        f.write(f"[Icon Theme]\nName=Vendetta Cursor\nComment={base} · {mode} {col}\nInherits={base}\n")
+    # the stable name points at the current one
+    stable = os.path.join(ICONS, OUR)
+    os.makedirs(stable, exist_ok=True)
+    shutil.rmtree(os.path.join(stable, "cursors"), ignore_errors=True)
+    shutil.rmtree(os.path.join(stable, "cursors_scalable"), ignore_errors=True)
+    with open(os.path.join(stable, "index.theme"), "w") as f:
+        f.write(f"[Icon Theme]\nName=Vendetta Dynamic\nComment=Vendetta OS cursor\nInherits={new}\n")
+    try:
+        os.symlink(dst, os.path.join(stable, "cursors"))
+    except OSError:
+        pass
+    old = os.path.join(ICONS, cur) if cur else None
+    if old and old != dst_theme and os.path.basename(old).startswith("Vendetta-Cursor"):
+        shutil.rmtree(old, ignore_errors=True)
+    os.makedirs(os.path.join(HOME, ".icons", "default"), exist_ok=True)
+    with open(os.path.join(HOME, ".icons", "default", "index.theme"), "w") as f:
+        f.write(f"[Icon Theme]\nName=Default\nInherits={new}\n")
+    os.makedirs(ST, exist_ok=True)
+    with open(os.path.join(ST, "cursor-current"), "w") as f:
+        f.write(new + "\n")
+    return new
+
+
+def current_name():
+    try:
+        n = open(os.path.join(ST, "cursor-current")).read().strip()
+        return n if os.path.isdir(os.path.join(ICONS, n)) else None
+    except OSError:
+        return None
+
+
+# ── niri + GTK ──────────────────────────────────────────────────────────────
+def niri_text(s, cursor_name):
+    def flag(on, name):
+        return f"        {name}\n" if on else ""
+
+    tp_off = "        disabled-on-external-mouse\n" if s["tp_off_with_mouse"] else ""
+    return (
+        "// ────────────── Mouse, touchpad & cursor ──────────────\n"
+        "// Written by ✝ Hub → ⚙ Настройки системы → 🖱 Мышь и курсор (vendetta-mouse). Updates keep it.\n\n"
+        "cursor {\n"
+        f'    xcursor-theme "{cursor_name or OUR}"\n'
+        f"    xcursor-size {s['size']}\n"
+        + ("    hide-when-typing\n" if s["hide_typing"] else "")
+        + (f"    hide-after-inactive-ms {s['hide_after'] * 1000}\n" if s["hide_after"] else "")
+        + "}\n\n"
+        "input {\n"
+        "    mouse {\n"
+        f"        accel-speed {s['mouse_speed']:.2f}\n"
+        f"        accel-profile \"{'adaptive' if s['mouse_accel'] else 'flat'}\"\n"
+        f"        scroll-factor {s['mouse_scroll']:.2f}\n"
+        + flag(s["mouse_natural"], "natural-scroll")
+        + flag(s["left_handed"], "left-handed")
+        + "    }\n"
+        "    touchpad {\n"
+        + flag(s["tp_tap"], "tap")
+        + flag(s["tp_natural"], "natural-scroll")
+        + flag(s["tp_dwt"], "dwt")
+        + flag(s["tp_drag_lock"], "drag-lock")
+        + flag(s["left_handed"], "left-handed")
+        + tp_off
+        + f"        accel-speed {s['tp_speed']:.2f}\n"
+        f"        scroll-factor {s['tp_scroll']:.2f}\n"
+        "    }\n"
+        + ("    focus-follows-mouse\n" if s["focus_follows_mouse"] else "")
+        + "}\n"
+    )
+
+
+def write_niri(s, cursor_name):
+    """Write mouse.kdl; if niri doesn't accept it, put the old one back. → (ok, error)"""
+    os.makedirs(os.path.dirname(NIRI_FILE), exist_ok=True)
+    old = None
+    try:
+        old = open(NIRI_FILE, encoding="utf-8").read()
+    except OSError:
+        pass
+    new = niri_text(s, cursor_name)
+    if new == old:
+        return True, ""
+    with open(NIRI_FILE, "w", encoding="utf-8") as f:
+        f.write(new)
+    if shutil.which("niri") and os.path.isfile(NIRI_MAIN):
+        r = subprocess.run(["niri", "validate", "-c", NIRI_MAIN], capture_output=True, text=True)
+        if r.returncode != 0:
+            if old is not None:
+                with open(NIRI_FILE, "w", encoding="utf-8") as f:
+                    f.write(old)
+            else:
+                os.remove(NIRI_FILE)
+            return False, (r.stderr or r.stdout).strip()[-300:]
+    return True, ""
+
+
+def write_gtk(name, size):
+    import configparser
+    for v in ("gtk-3.0", "gtk-4.0"):
+        path = os.path.join(CFG, v, "settings.ini")
+        cp = configparser.ConfigParser()
+        cp.optionxform = str
+        cp.read(path)
+        if not cp.has_section("Settings"):
+            cp.add_section("Settings")
+        cp.set("Settings", "gtk-cursor-theme-name", name)
+        cp.set("Settings", "gtk-cursor-theme-size", str(size))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            cp.write(f, space_around_delimiters=False)
+    if shutil.which("gsettings"):
+        subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "cursor-theme", name],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "cursor-size", str(size)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def apply(s=None, color=None, rebuild=True):
+    """→ (ok, message)"""
+    s = s or load()
+    name = build_cursor(s, color) if rebuild else (current_name() or OUR)
+    if rebuild and not name:
+        return False, "Нет ни одной темы курсора (sudo pacman -S adwaita-cursors)"
+    ok, err = write_niri(s, name)
+    write_gtk(name or OUR, s["size"])
+    return (ok, "" if ok else "niri не принял настройки: " + str(err))
+
+
+# ── download / install themes ───────────────────────────────────────────────
+def install_archive(path):
+    """Unpack an archive and install every cursor theme in it into ~/.local/share/icons. → [names]"""
+    import tarfile
+    import zipfile
+    tmp = tempfile.mkdtemp(prefix="vendetta-cursor-")
+    try:
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as z:
+                for m in z.namelist():
+                    if m.startswith("/") or ".." in m.split("/"):
+                        raise ValueError("архив с опасными путями")
+                z.extractall(tmp)
+        else:
+            with tarfile.open(path) as t:
+                try:
+                    t.extractall(tmp, filter="data")
+                except TypeError:  # python < 3.12
+                    for m in t.getmembers():
+                        if m.name.startswith("/") or ".." in m.name.split("/"):
+                            raise ValueError("архив с опасными путями")
+                    t.extractall(tmp)
+        # nested archives (some releases pack one archive per variant)
+        for root, _dirs, files in os.walk(tmp):
+            for f in files:
+                if re.search(r"\.(tar\.(gz|xz|bz2)|tgz|zip)$", f):
+                    try:
+                        install_archive(os.path.join(root, f))
+                    except (ValueError, OSError):
+                        pass
+        found = []
+        for root, dirs, _files in os.walk(tmp):
+            if "cursors" in dirs and os.listdir(os.path.join(root, "cursors")):
+                name = os.path.basename(root.rstrip("/")) or "cursor-theme"
+                if root == tmp:
+                    name = os.path.splitext(os.path.basename(path))[0].split(".tar")[0]
+                dst = os.path.join(ICONS, name)
+                shutil.rmtree(dst, ignore_errors=True)
+                os.makedirs(ICONS, exist_ok=True)
+                shutil.copytree(root, dst, symlinks=True)
+                if not os.path.isfile(os.path.join(dst, "index.theme")):
+                    with open(os.path.join(dst, "index.theme"), "w") as f:
+                        f.write(f"[Icon Theme]\nName={name}\n")
+                found.append(name)
+                dirs[:] = []
+        return found
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def download(theme_id, progress=None):
+    """Latest release from GitHub → install. → [installed theme names]"""
+    import urllib.request
+    item = next((c for c in CATALOG if c[0] == theme_id), None)
+    if not item:
+        raise ValueError("нет такой темы: " + theme_id)
+    _id, title, _desc, repo, pattern = item
+    hdr = {"User-Agent": "vendetta-os", "Accept": "application/vnd.github+json"}
+    if progress:
+        progress(f"{title}: ищу последнюю версию…")
+    with urllib.request.urlopen(urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/releases/latest", headers=hdr), timeout=30) as r:
+        rel = json.load(r)
+    assets = [a for a in rel.get("assets", []) if re.search(pattern, a.get("name", ""))]
+    if not assets:
+        raise ValueError(f"{title}: в последней версии нет подходящего архива")
+    # one all-in-one archive if there is one, otherwise every variant
+    allin = [a for a in assets if re.match(r"^(Bibata|phinger-cursors-variants)\.", a["name"])]
+    assets = allin or assets
+    installed = []
+    for i, a in enumerate(assets, 1):
+        if progress:
+            progress(f"{title}: скачиваю {a['name']} ({i}/{len(assets)}, {a.get('size', 0) // 1024} КБ)…")
+        fd, tmp = tempfile.mkstemp(suffix="-" + a["name"])
+        os.close(fd)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(a["browser_download_url"],
+                                                               headers={"User-Agent": "vendetta-os"}),
+                                        timeout=120) as r, open(tmp, "wb") as f:
+                shutil.copyfileobj(r, f)
+            installed += install_archive(tmp)
+        finally:
+            os.remove(tmp)
+    if progress:
+        progress(f"{title}: установлено — {', '.join(installed) or 'ничего'}")
+    return installed
+
+
+def main():
+    a = sys.argv[1:]
+    cmd = a[0] if a else ""
+    if cmd == "apply":
+        ok, msg = apply()
+        print(msg or "✔ Мышь и курсор применены")
+        return 0 if ok else 1
+    if cmd == "cursor":  # from the wallpaper hook: only "system" color follows it
+        s = load()
+        col = a[1] if len(a) > 1 and re.fullmatch(r"#?[0-9a-fA-F]{6}", a[1]) else None
+        if col:
+            col = "#" + col.lstrip("#").lower()
+        if s["color_mode"] != "system" and current_name():
+            return 0
+        ok, msg = apply(s, col)
+        return 0 if ok else 1
+    if cmd == "themes":
+        for n, t, p in themes():
+            print(f"{n:28} {t:28} {p}")
+        return 0
+    if cmd == "catalog":
+        for c in CATALOG:
+            print(f"{c[0]:12} {c[1]:12} {c[2]}")
+        return 0
+    if cmd == "download" and len(a) > 1:
+        print(download(a[1], progress=print))
+        return 0
+    if cmd == "install" and len(a) > 1:
+        print(install_archive(a[1]))
+        return 0
+    print(__doc__)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

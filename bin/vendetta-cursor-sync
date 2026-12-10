@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# ✝ Vendetta OS — the cursor in the wallpaper color. Kept for the wallpaper hook (noctalia-fastfetch-sync);
+# the work is done by vendetta-mouse: any cursor theme, "system color" / own color / original (✝ Hub → ⚙ → 🖱).
+exec python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/vendetta-mouse" cursor "${1:-}"

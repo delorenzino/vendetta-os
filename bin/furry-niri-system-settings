@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+"""✝ Vendetta OS — ⚙ system settings (✝ Hub → ⚙ Настройки системы).
+
+  🖱 Мышь и курсор — cursor theme (installed / downloaded from the internet / from an archive), its color
+                     (system color · own · original), size, hiding; mouse & touchpad speed, scrolling, buttons
+  💻 Ноутбук       — what closing the lid does (systemd-logind, asks for the admin password)
+
+Mouse & cursor apply right away (no password, no relogin).
+"""
+import os
+import subprocess
+import sys
+import threading
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+
+try:
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
+except (ImportError, ValueError) as e:
+    print(f"Не удалось открыть настройки: {e}", file=sys.stderr)
+    raise SystemExit(1)
+
+def load_file(name, path):
+    """Import a Python file without .py (works on every Python 3, unlike the removed load_module())."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+try:
+    vm = load_file("vendetta_mouse", os.path.join(BIN, "vendetta-mouse"))
+except Exception as e:  # say why instead of not opening at all
+    subprocess.run(["notify-send", "-a", "Vendetta OS", "🖱 Мышь и действия: окно не открылось",
+                    f"Не найден vendetta-mouse: {e}\nЗапусти ./install.sh --update"])
+    raise
+
+ACTIONS = [
+    ("suspend", "Спящий режим"),
+    ("hibernate", "Гибернация"),
+    ("poweroff", "Выключить ноутбук"),
+    ("lock", "Заблокировать экран"),
+    ("ignore", "Ничего не делать"),
+]
+HIDE_AFTER = [(0, "никогда"), (3, "через 3 с"), (5, "через 5 с"), (10, "через 10 с"), (30, "через 30 с"),
+              (60, "через минуту")]
+SWATCHES = ["#ff2442", "#ff3b1f", "#ff8a00", "#ffd000", "#00ff66", "#00e5ff", "#3d7bff", "#b44dff", "#ff4fd8",
+            "#ffffff", "#000000"]
+PREVIEW = [("default", "обычный"), ("pointer", "ссылка"), ("text", "текст"), ("wait", "ожидание"),
+           ("crosshair", "прицел"), ("move", "перенос")]
+REBUILD_KEYS = ("theme", "color_mode", "color", "size")
+START_PAGE = sys.argv[1] if len(sys.argv) > 1 else "cursor"
+
+
+def current_action():
+    try:
+        value = subprocess.check_output(["systemd-analyze", "cat-config", "systemd/logind.conf"],
+                                        text=True, stderr=subprocess.DEVNULL)
+        result = None
+        for line in value.splitlines():
+            line = line.strip()
+            if line.startswith("HandleLidSwitch="):
+                result = line.split("=", 1)[1].strip()
+        if result in {v for v, _ in ACTIONS}:
+            return result
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "suspend"
+
+
+def has_touchpad():
+    try:
+        return "touchpad" in open("/proc/bus/input/devices", encoding="utf-8", errors="replace").read().lower()
+    except OSError:
+        return True
+
+
+def hub_css():
+    try:
+        hub = load_file("vendetta_hub", os.path.join(BIN, "furry-niri-hub"))
+        return hub.dynamic_css().decode("utf-8")
+    except Exception:
+        return (".title { color: #ff2442; font-size: 180%; font-weight: 900; } .card { background: #18121a; "
+                "border-radius: 16px; padding: 12px; } .mode { border-radius: 10px; padding: 6px 14px; }"
+                " .mode.on { background: #ff2442; color: #fff; }")
+
+
+EXTRA = """
+.title { font-size: 170%; letter-spacing: 6px; }
+.section { font-weight: 800; font-size: 108%; color: rgba(255,255,255,0.88); margin-top: 8px; }
+.small { font-size: 90%; }
+.thumbbtn { padding: 6px; border-radius: 12px; border: 2px solid transparent; background: rgba(255,255,255,0.04); }
+.thumbbtn.on { border-color: @accent_hint; background: rgba(255,255,255,0.09); }
+.swatch { min-width: 26px; min-height: 26px; padding: 0; border-radius: 13px; border: 2px solid rgba(255,255,255,0.25); }
+.strip-dark { background: #121016; border-radius: 12px; padding: 10px; }
+.strip-light { background: #e9e6ee; border-radius: 12px; padding: 10px; }
+.strip-light label { color: #333; }
+.thumbbtn label { color: rgba(255,255,255,0.85); }
+scale value, scale marks, scale mark label { color: rgba(255,255,255,0.7); }
+.good { color: #5dff9a; }
+.bad { color: #ff6b7e; }
+stackswitcher button { padding: 6px 14px; }
+"""
+
+
+def texture(img):
+    if not img:
+        return None
+    w, h, px = img
+    pb = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(px), GdkPixbuf.Colorspace.RGB, True, 8, w, h, w * 4)
+    return Gdk.Texture.new_for_pixbuf(pb)
+
+
+class Settings(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="io.vendettaos.SystemSettings2")
+        self.s = vm.load()
+        self.applied = dict(self.s)
+        self.timer = 0
+        self.busy = False
+        self.again = False
+
+    # ── helpers ─────────────────────────────────────────────────────────
+    def row(self, box, text, w, sub=None):
+        r = Gtk.Box(spacing=12)
+        lb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER)
+        lb.append(Gtk.Label(label=text, xalign=0, css_classes=["name"]))
+        if sub:
+            lb.append(Gtk.Label(label=sub, xalign=0, wrap=True, css_classes=["sub", "small"]))
+        r.append(lb)
+        w.set_valign(Gtk.Align.CENTER)
+        r.append(w)
+        box.append(r)
+        return r
+
+    def switch(self, box, key, text, sub=None):
+        sw = Gtk.Switch(active=bool(self.s[key]))
+        sw.connect("notify::active", lambda s_, *_: self.set(key, s_.get_active()))
+        return self.row(box, text, sw, sub)
+
+    def slider(self, box, key, text, lo, hi, step, sub=None, fmt=None, marks=()):
+        sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
+        sc.set_size_request(260, -1)
+        sc.set_value(self.s[key])
+        sc.set_draw_value(True)
+        sc.set_digits(0 if isinstance(self.s[key], int) else 1)
+        for m, lab in marks:
+            sc.add_mark(m, Gtk.PositionType.BOTTOM, lab)
+        conv = int if isinstance(vm.DEFAULTS[key], int) and not isinstance(vm.DEFAULTS[key], bool) else float
+        sc.connect("value-changed", lambda s_: self.set(key, conv(round(s_.get_value(), 2))))
+        return self.row(box, text, sc, sub)
+
+    def page(self, name, title):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=8, margin_end=12)
+        sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        sc.set_child(box)
+        self.stack.add_titled(sc, name, title)
+        return box
+
+    def set(self, key, value):
+        if self.s.get(key) == value:
+            return
+        self.s[key] = value
+        if key in REBUILD_KEYS:
+            self.refresh_cursor_ui()
+        self.schedule()
+
+    # ── apply (debounced, in the background) ─────────────────────────────
+    def schedule(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+        self.timer = GLib.timeout_add(450, self.run_apply)
+        self.status("…")
+
+    def run_apply(self):
+        self.timer = 0
+        if self.busy:
+            self.again = True
+            return False
+        self.busy = True
+        snap = dict(self.s)
+        rebuild = any(snap[k] != self.applied.get(k) for k in REBUILD_KEYS) or not vm.current_name()
+
+        def work():
+            try:
+                vm.save(snap)
+                ok, msg = vm.apply(snap, rebuild=rebuild)
+            except Exception as e:  # never leave the window stuck
+                ok, msg = False, str(e)
+            GLib.idle_add(done, ok, msg)
+
+        def done(ok, msg):
+            self.busy = False
+            if ok:
+                self.applied = snap
+            self.status("✔ Применено" if ok else "✖ " + msg, ok)
+            if self.again:
+                self.again = False
+                self.run_apply()
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
+        return False
+
+    def status(self, text, ok=True):
+        self.msg.set_label(text)
+        for c in ("good", "bad"):
+            self.msg.remove_css_class(c)
+        if text.startswith(("✔", "✖")):
+            self.msg.add_css_class("good" if ok else "bad")
+
+    # ── cursor previews ─────────────────────────────────────────────────
+    def color(self):
+        return self.s["color"] if self.s["color_mode"] == "custom" else vm.system_color()
+
+    def refresh_cursor_ui(self):
+        theme = vm.resolve_theme(self.s["theme"])
+        for name, (pd, pl) in self.prev.items():
+            for pic, _strip in ((pd, "dark"), (pl, "light")):
+                tex = texture(vm.preview(theme, name, self.s["color_mode"], self.color(), 48)) if theme else None
+                pic.set_paintable(tex)
+        for n, btn in self.theme_btns.items():
+            (btn.add_css_class if n == theme else btn.remove_css_class)("on")
+        for m, b in self.mode_btns.items():
+            (b.add_css_class if self.s["color_mode"] == m else b.remove_css_class)("on")
+        self.custom_row.set_visible(self.s["color_mode"] == "custom")
+        self.sys_hint.set_visible(self.s["color_mode"] == "system")
+
+    def fill_themes(self):
+        child = self.theme_box.get_first_child()
+        while child:
+            nxt = child.get_next_sibling()
+            self.theme_box.remove(child)
+            child = nxt
+        self.theme_btns = {}
+        for name, title, _path in vm.themes():
+            btn = Gtk.Button(css_classes=["thumbbtn"], tooltip_text=name)
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            pic = Gtk.Picture(can_shrink=True, content_fit=Gtk.ContentFit.CONTAIN)
+            pic.set_size_request(56, 56)
+            pic.set_paintable(texture(vm.preview(name, "default", "original", "#000000", 48)))
+            v.append(pic)
+            v.append(Gtk.Label(label=title, wrap=True, max_width_chars=14, justify=Gtk.Justification.CENTER,
+                               css_classes=["small"]))
+            btn.set_child(v)
+            btn.connect("clicked", lambda _b, n=name: self.set("theme", n))
+            self.theme_box.append(btn)
+            self.theme_btns[name] = btn
+
+    # ── window ──────────────────────────────────────────────────────────
+    def do_activate(self):
+        if self.get_windows():
+            self.get_windows()[0].present()
+            return
+        css = Gtk.CssProvider()
+        css.load_from_string(f"@define-color accent_hint {vm.system_color()};\n" + hub_css() + EXTRA)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        win = Gtk.ApplicationWindow(application=self, title="🖱 Мышь и действия — Vendetta OS")
+        self.win = win
+        try:
+            g = Gdk.Display.get_default().get_monitors().get_item(0).get_geometry()
+            win.set_default_size(min(1000, int(g.width * 0.92)), min(780, int(g.height * 0.9)))
+        except (AttributeError, TypeError):
+            win.set_default_size(1000, 780)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", lambda _c, kv, *_: (win.close(), True)[1] if kv == Gdk.KEY_Escape else False)
+        win.add_controller(keys)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(root, "set_margin_" + m)(18)
+        win.set_child(root)
+        head = Gtk.Box(spacing=12)
+        head.append(Gtk.Label(label="🖱 МЫШЬ И ДЕЙСТВИЯ", xalign=0, css_classes=["title"]))
+        head.append(Gtk.Label(label="мышь, курсор, тачпад, ноутбук", xalign=0, hexpand=True,
+                              valign=Gtk.Align.CENTER, css_classes=["sub"]))
+        root.append(head)
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
+        root.append(Gtk.StackSwitcher(stack=self.stack, halign=Gtk.Align.START))
+        root.append(self.stack)
+
+        self.build_cursor_page()
+        self.build_mouse_page()
+        self.build_laptop_page()
+
+        bar = Gtk.Box(spacing=10)
+        self.msg = Gtk.Label(xalign=0, hexpand=True, wrap=True, css_classes=["sub"])
+        bar.append(self.msg)
+        close = Gtk.Button(label="Закрыть", css_classes=["mode"])
+        close.connect("clicked", lambda *_: win.close())
+        bar.append(close)
+        root.append(bar)
+        root.append(Gtk.Label(label="Мышь и курсор применяются сразу · Esc — закрыть", xalign=0,
+                              css_classes=["foot"]))
+        self.refresh_cursor_ui()
+        if START_PAGE in ("cursor", "mouse", "laptop"):
+            self.stack.set_visible_child_name(START_PAGE)
+        if not vm.current_name():  # first time: make our cursor exist
+            self.schedule()
+        win.present()
+
+    def build_cursor_page(self):
+        p = self.page("cursor", "🖱 Курсор")
+        # preview on dark and light
+        self.prev = {}
+        pv = Gtk.Box(spacing=10, css_classes=["card"])
+        for strip in ("strip-dark", "strip-light"):
+            sb = Gtk.Box(spacing=14, css_classes=[strip], hexpand=True, homogeneous=True)
+            for name, lab in PREVIEW:
+                v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                pic = Gtk.Picture(can_shrink=False)
+                pic.set_size_request(48, 48)
+                v.append(pic)
+                v.append(Gtk.Label(label=lab, css_classes=["small"]))
+                sb.append(v)
+                self.prev.setdefault(name, [None, None])[0 if strip == "strip-dark" else 1] = pic
+            pv.append(sb)
+        p.append(pv)
+
+        p.append(Gtk.Label(label="Цвет курсора", xalign=0, css_classes=["section"]))
+        mb = Gtk.Box(spacing=6)
+        self.mode_btns = {}
+        for m, lab in (("system", "🎨 Как цвет системы"), ("custom", "🖌 Свой цвет"), ("original", "◻ Как в теме")):
+            b = Gtk.Button(label=lab, css_classes=["mode"])
+            b.connect("clicked", lambda _b, m_=m: self.set("color_mode", m_))
+            mb.append(b)
+            self.mode_btns[m] = b
+        p.append(mb)
+        self.sys_hint = Gtk.Label(label="Меняется сам вместе с обоями и цветом системы", xalign=0,
+                                  css_classes=["foot"])
+        p.append(self.sys_hint)
+        self.custom_row = Gtk.Box(spacing=8)
+        cbtn = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(with_alpha=False))
+        c = Gdk.RGBA()
+        c.parse(self.s["color"])
+        cbtn.set_rgba(c)
+
+        def picked(b, *_):
+            r = b.get_rgba()
+            self.set("color", "#%02x%02x%02x" % (round(r.red * 255), round(r.green * 255), round(r.blue * 255)))
+
+        cbtn.connect("notify::rgba", picked)
+        self.custom_row.append(cbtn)
+        for h in SWATCHES:
+            sb = Gtk.Button(css_classes=["swatch"], tooltip_text=h)
+            prov = Gtk.CssProvider()
+            prov.load_from_string(f"button {{ background: {h}; }}")
+            sb.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+
+            def pick(_b, h_=h):
+                c_ = Gdk.RGBA()
+                c_.parse(h_)
+                cbtn.set_rgba(c_)
+
+            sb.connect("clicked", pick)
+            self.custom_row.append(sb)
+        p.append(self.custom_row)
+
+        self.slider(p, "size", "Размер", 16, 64, 1, marks=((24, "24"), (32, "32"), (48, "48")))
+        self.switch(p, "hide_typing", "Прятать, пока печатаешь")
+        dd = Gtk.DropDown.new_from_strings([lab for _, lab in HIDE_AFTER])
+        vals = [v for v, _ in HIDE_AFTER]
+        dd.set_selected(vals.index(self.s["hide_after"]) if self.s["hide_after"] in vals else 0)
+        dd.connect("notify::selected", lambda d, *_: self.set("hide_after", vals[d.get_selected()]))
+        self.row(p, "Прятать, если мышь не двигать", dd, "никогда — курсор всегда виден")
+
+        head = Gtk.Box(spacing=8)
+        head.append(Gtk.Label(label="Тема курсора", xalign=0, hexpand=True, css_classes=["section"]))
+        dl = Gtk.Button(label="⬇  Скачать из интернета", css_classes=["mode", "on"])
+        ar = Gtk.Button(label="📂  Из архива…", css_classes=["mode"])
+        head.append(dl)
+        head.append(ar)
+        p.append(head)
+        self.theme_box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=8,
+                                     min_children_per_line=3, column_spacing=8, row_spacing=8, homogeneous=True)
+        p.append(self.theme_box)
+        self.fill_themes()
+
+        # downloadable themes
+        self.dl_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["card"], visible=False)
+        self.dl_box.append(Gtk.Label(label="Скачать тему курсора (последняя версия с GitHub автора)", xalign=0,
+                                     css_classes=["name"]))
+        for tid, title, desc, _repo, _pat in vm.CATALOG:
+            r = Gtk.Box(spacing=10)
+            lb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+            lb.append(Gtk.Label(label=title, xalign=0, css_classes=["name"]))
+            lb.append(Gtk.Label(label=desc, xalign=0, wrap=True, css_classes=["sub", "small"]))
+            r.append(lb)
+            b = Gtk.Button(label="⬇ Скачать", css_classes=["mode"], valign=Gtk.Align.CENTER)
+            b.connect("clicked", lambda btn, t=tid: self.download(t, btn))
+            r.append(b)
+            self.dl_box.append(r)
+        self.dl_box.append(Gtk.Label(label="Ещё сотни тем: gnome-look.org → Cursors — скачай архив и нажми «Из архива…»",
+                                     xalign=0, wrap=True, css_classes=["foot"]))
+        p.append(self.dl_box)
+        dl.connect("clicked", lambda *_: self.dl_box.set_visible(not self.dl_box.get_visible()))
+        ar.connect("clicked", lambda *_: self.choose_archive())
+
+    def build_mouse_page(self):
+        p = self.page("mouse", "🐭 Мышь и тачпад")
+        p.append(Gtk.Label(label="Мышь", xalign=0, css_classes=["section"]))
+        self.slider(p, "mouse_speed", "Скорость указателя", -1, 1, 0.05, marks=((0, "обычная"),))
+        self.switch(p, "mouse_accel", "Ускорение мыши", "выкл — указатель двигается ровно (удобно в играх)")
+        self.slider(p, "mouse_scroll", "Скорость прокрутки", 0.2, 3, 0.1, marks=((1, "1×"),))
+        self.switch(p, "mouse_natural", "Естественная прокрутка", "колесо как на телефоне: тянешь содержимое")
+        self.switch(p, "left_handed", "Для левши", "левая и правая кнопки меняются местами")
+        self.switch(p, "focus_follows_mouse", "Окно под мышкой само становится активным", "без клика")
+        tp = Gtk.Label(label="Тачпад", xalign=0, css_classes=["section"])
+        p.append(tp)
+        if not has_touchpad():
+            p.append(Gtk.Label(label="Тачпад не найден — эти настройки пригодятся на ноутбуке", xalign=0,
+                               css_classes=["foot"]))
+        self.switch(p, "tp_tap", "Нажатие касанием", "лёгкое касание = клик")
+        self.switch(p, "tp_natural", "Естественная прокрутка")
+        self.slider(p, "tp_speed", "Скорость указателя", -1, 1, 0.05, marks=((0, "обычная"),))
+        self.slider(p, "tp_scroll", "Скорость прокрутки", 0.2, 3, 0.1, marks=((1, "1×"),))
+        self.switch(p, "tp_dwt", "Отключать, пока печатаешь", "ладонь не сдвинет курсор")
+        self.switch(p, "tp_drag_lock", "Перетаскивание касанием не обрывается", "можно отпустить палец и продолжить")
+        self.switch(p, "tp_off_with_mouse", "Отключать, когда подключена мышь")
+
+    def build_laptop_page(self):
+        p = self.page("laptop", "💻 Ноутбук")
+        combo = Gtk.DropDown.new_from_strings([label for _, label in ACTIONS])
+        selected = current_action()
+        combo.set_selected(next(i for i, (v, _) in enumerate(ACTIONS) if v == selected))
+        self.row(p, "При закрытии крышки", combo,
+                 "системный параметр systemd-logind — для изменения нужен пароль администратора")
+        res = Gtk.Label(xalign=0, wrap=True, css_classes=["sub"])
+        save = Gtk.Button(label="Применить", css_classes=["mode", "on"], halign=Gtk.Align.START)
+
+        def apply(_b):
+            action = ACTIONS[combo.get_selected()][0]
+            helper = os.path.join(BIN, "furry-niri-system-settings-apply")
+            try:
+                r = subprocess.run(["pkexec", helper, action], text=True, capture_output=True, timeout=120)
+                res.set_text("✔ Настройка применена." if r.returncode == 0 else
+                             (r.stderr or r.stdout or "Авторизация отменена или не удалось применить.").strip())
+            except (OSError, subprocess.SubprocessError) as e:
+                res.set_text(f"Не удалось применить: {e}")
+
+        save.connect("clicked", apply)
+        p.append(save)
+        p.append(res)
+
+    # ── downloads / archives ────────────────────────────────────────────
+    def download(self, tid, btn):
+        btn.set_sensitive(False)
+        btn.set_label("…")
+
+        def progress(text):
+            GLib.idle_add(self.status, text)
+
+        def work():
+            try:
+                names = vm.download(tid, progress)
+                err = "" if names else "в архиве не нашлось тем курсора"
+            except Exception as e:
+                names, err = [], str(e)
+
+            def done():
+                btn.set_sensitive(True)
+                btn.set_label("⬇ Скачать")
+                self.fill_themes()
+                self.refresh_cursor_ui()
+                if err:
+                    self.status("✖ Не скачалось: " + err, False)
+                else:
+                    btn.set_label("✔ Есть")
+                    self.status("✔ Скачано: " + ", ".join(names) + " — выбери тему ниже", True)
+                    self.set("theme", names[0])
+                return False
+
+            GLib.idle_add(done)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def choose_archive(self):
+        dlg = Gtk.FileDialog(title="Архив с темой курсора", modal=True)
+        store = Gio.ListStore.new(Gtk.FileFilter)
+        ff = Gtk.FileFilter(name="Архивы (.tar.gz, .tar.xz, .zip)")
+        for suf in ("tar.gz", "tgz", "tar.xz", "tar.bz2", "zip"):
+            ff.add_suffix(suf)
+        store.append(ff)
+        dlg.set_filters(store)
+
+        def fin(d, res):
+            try:
+                f = d.open_finish(res)
+            except GLib.Error:
+                return
+            path = f.get_path() if f else None
+            if not path:
+                return
+            try:
+                names = vm.install_archive(path)
+            except Exception as e:
+                return self.status("✖ Не получилось: " + str(e), False)
+            self.fill_themes()
+            if names:
+                self.status("✔ Установлено: " + ", ".join(names), True)
+                self.set("theme", names[0])
+            else:
+                self.status("✖ В архиве нет темы курсора (нужна папка cursors/)", False)
+
+        dlg.open(self.win, None, fin)
+
+
+if __name__ == "__main__":
+    try:
+        Settings().run([])
+    except Exception:
+        import traceback
+        err = traceback.format_exc()
+        log = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "vendetta-settings.log")
+        with open(log, "w") as f:
+            f.write(err)
+        subprocess.run(["notify-send", "-a", "Vendetta OS", "🖱 Мышь и действия: окно не открылось",
+                        err.strip().splitlines()[-1] + "\nПодробно: " + log])
+        raise

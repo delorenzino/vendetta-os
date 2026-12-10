@@ -1,0 +1,33 @@
+#!/bin/sh
+# ✝ Vendetta OS — what greetd runs for the login screen (as the "greeter" user).
+# A tiny niri shows vendetta-greeter full screen. If anything breaks (niri or the greeter crashes),
+# you get a text login (agreety) instead of a black screen — you can always log in.
+
+ETC=/etc/vendetta-greeter
+RUN="${XDG_RUNTIME_DIR:-/tmp}"
+FLAG="$RUN/vendetta-greeter.failed"
+rm -f "$FLAG" 2>/dev/null
+
+# the greeter user has no home: keep GTK / mesa / niri caches in tmp, no dconf
+export HOME="${HOME:-/var/lib/greetd}"
+export XDG_CACHE_HOME="$RUN/cache"
+export XDG_CONFIG_HOME="$RUN/config"
+export XDG_DATA_HOME="$RUN/data"
+export GSETTINGS_BACKEND=memory
+export GTK_A11Y=none
+export NO_AT_BRIDGE=1
+export VENDETTA_GREETER_FLAG="$FLAG"
+mkdir -p "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" 2>/dev/null
+
+if command -v niri >/dev/null 2>&1 && [ -f "$ETC/niri.kdl" ]; then
+  niri -c "$ETC/niri.kdl" >"$RUN/vendetta-greeter.log" 2>&1
+  code=$?
+  if [ "$code" -eq 0 ] && [ ! -e "$FLAG" ]; then
+    exit 0
+  fi
+fi
+
+# fallback: plain text login from greetd itself
+DEFAULT_CMD="niri-session"
+command -v niri-session >/dev/null 2>&1 || DEFAULT_CMD="$SHELL"
+exec agreety --cmd "$DEFAULT_CMD"

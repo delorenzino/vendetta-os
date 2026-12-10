@@ -59,7 +59,7 @@ DESK_CATALOG = [
         (216.0, 148.0, 384.0, 148.0),
         {
             "clock_style": "digital",
-            "format": "{:%H:%M}\n{:%a, %d %B}",
+            "format": "{:%-I:%M %p}\n{:%a, %d %B}",
             "center_text": True,
             "color": "#f5edf0",
             "shadow": True,

@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Small Noctalia bar controller for the user's locally obtained GX tracks.
+set -euo pipefail
+
+MUSIC_DIR="${XDG_MUSIC_DIR:-$HOME/Music}/Opera GX"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/furry-niri-music"
+mkdir -p "$MUSIC_DIR" "$STATE_DIR"
+PID_FILE="$STATE_DIR/player.pid"
+TRACK_FILE="$STATE_DIR/track"
+PREVIOUS_TRACK_FILE="$STATE_DIR/previous-track"
+VOLUME_FILE="$STATE_DIR/volume"
+
+current="$(cat "$TRACK_FILE" 2>/dev/null || echo Off)"
+volume="$(cat "$VOLUME_FILE" 2>/dev/null || echo 35)"
+[[ "$volume" =~ ^[0-9]+$ ]] || volume=35
+(( volume <= 100 )) || volume=100
+
+find_track() {
+  local name="$1" ext
+  for ext in mp3 ogg flac wav m4a; do
+    if [[ -f "$MUSIC_DIR/$name.$ext" ]]; then
+      printf '%s\n' "$MUSIC_DIR/$name.$ext"
+      return 0
+    fi
+  done
+  return 1
+}
+
+player_running() {
+  local pid cmd
+  [[ -s "$PID_FILE" ]] || return 1
+  pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
+  cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+  [[ "$cmd" == *"--title=Vendetta OS Ambient"* ]]
+}
+
+stop_player() {
+  if [[ -s "$PID_FILE" ]]; then
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+      # Only stop the process if it is still our mpv instance.
+      cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+      if [[ "$cmd" == *"--title=Vendetta OS Ambient"* ]]; then kill "$pid" 2>/dev/null || true; fi
+    fi
+  fi
+  rm -f "$PID_FILE"
+}
+
+start_track() {
+  local name="$1" file="$2" level="$3"
+  stop_player
+  mpv --no-video --really-quiet --loop-file=inf --volume="$level" \
+    --title='Vendetta OS Ambient' --force-window=no -- "$file" >/dev/null 2>&1 &
+  printf '%s\n' "$!" > "$PID_FILE"
+  printf '%s\n' "$name" > "$TRACK_FILE"
+  printf '%s\n' "$name" > "$PREVIOUS_TRACK_FILE"
+}
+
+if [[ "${1:-}" == toggle ]]; then
+  if player_running; then
+    stop_player
+    printf 'Off\n' > "$TRACK_FILE"
+    notify-send --app-name='Фоновая музыка' 'Музыка выключена' 2>/dev/null || true
+    exit 0
+  fi
+
+  selected="$(cat "$PREVIOUS_TRACK_FILE" 2>/dev/null || true)"
+  [[ "$selected" == Evolve || "$selected" == Radiant ]] || selected="$current"
+  track="$(find_track "$selected" 2>/dev/null || true)"
+  if [[ -z "$track" ]]; then
+    for selected in Radiant Evolve; do
+      track="$(find_track "$selected" 2>/dev/null || true)"
+      [[ -n "$track" ]] && break
+    done
+  fi
+  if [[ -z "$track" ]]; then
+    notify-send --app-name='Фоновая музыка' 'Нет аудиофайлов' 'Сначала добавь Evolve.mp3 или Radiant.mp3 в ~/Music/Opera GX/.' 2>/dev/null || true
+    exit 0
+  fi
+  start_track "$selected" "$track" "$volume"
+  notify-send --app-name='Фоновая музыка' "▶ $selected" 2>/dev/null || true
+  exit 0
+fi
+
+if [[ "$current" == Off ]]; then
+  previous="$(cat "$PREVIOUS_TRACK_FILE" 2>/dev/null || true)"
+  [[ "$previous" == Evolve || "$previous" == Radiant ]] && current="$previous"
+fi
+
+result="$("$(dirname "$0")/furry-niri-music-ui" "$current" "$volume" "$MUSIC_DIR" "$PID_FILE")" || exit 0
+IFS=$'\t' read -r selected new_volume <<< "$result"
+[[ -n "${selected:-}" ]] || exit 0
+[[ "${new_volume:-}" =~ ^[0-9]+$ ]] || new_volume="$volume"
+printf '%s\n' "$new_volume" > "$VOLUME_FILE"
+
+if [[ "$selected" == Off ]]; then
+  stop_player
+  printf 'Off\n' > "$TRACK_FILE"
+  exit 0
+fi
+
+case "$selected" in
+  Evolve|Radiant) ;;
+  *) exit 0 ;;
+esac
+
+track="$(find_track "$selected" 2>/dev/null || true)"
+if [[ -z "$track" ]]; then
+  zenity --question --title='Нужен аудиофайл' \
+    --text="$selected не найден. Выбери локальный MP3/OGG/FLAC/WAV этого трека, чтобы импортировать его." \
+    --ok-label='Выбрать файл' --cancel-label='Отмена' 2>/dev/null || exit 0
+  chosen="$(zenity --file-selection --title="Выбери аудиофайл $selected" \
+    --file-filter='Аудио | *.mp3 *.ogg *.flac *.wav *.m4a' 2>/dev/null)" || exit 0
+  [[ -f "$chosen" ]] || exit 0
+  ext="${chosen##*.}"
+  cp -- "$chosen" "$MUSIC_DIR/$selected.${ext,,}"
+  track="$MUSIC_DIR/$selected.${ext,,}"
+fi
+
+start_track "$selected" "$track" "$new_volume"

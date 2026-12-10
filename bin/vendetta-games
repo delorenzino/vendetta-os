@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""✝ Vendetta OS — 🎮 games & graphics driver (✝ Hub → 🎮 Игры и драйверы).
+
+Shows every driver the computer needs (graphics, sound, Wi-Fi, Bluetooth, CPU microcode), installs them in one
+click, and lets you pick
+game launchers & tools (Steam, Lutris, Heroic, Gamescope, MangoHud, GameMode, Wine, GOverlay).
+Installing runs `vendetta-drivers` in a terminal (it asks for the password there).
+"""
+import os
+import shutil
+import subprocess
+import sys
+import threading
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+TOOL = os.path.join(BIN, "vendetta-drivers")
+
+GAMES = [  # id, icon, name, what it is, packages that mean "installed"
+    ("steam", "🎮", "Steam", "магазин и библиотека игр, Proton для игр с Windows", ["steam"]),
+    ("lutris", "🍷", "Lutris", "игры из любых мест: Battle.net, EA, Ubisoft, эмуляторы", ["lutris"]),
+    ("heroic", "⚔", "Heroic", "Epic Games, GOG и Amazon Games", ["heroic-games-launcher-bin", "heroic-games-launcher"]),
+    ("gamemode", "🚀", "GameMode", "ускоряет систему, пока идёт игра", ["gamemode"]),
+    ("mangohud", "📊", "MangoHud", "FPS, температура и загрузка поверх игры", ["mangohud"]),
+    ("gamescope", "🖥", "Gamescope", "игра в своём окне: масштаб, FSR, лимит FPS", ["gamescope"]),
+    ("wine", "🪟", "Wine", "запуск .exe программ и игр с Windows", ["wine-staging", "wine", "wine-cachyos"]),
+    ("goverlay", "🎛", "GOverlay", "настройка MangoHud мышкой", ["goverlay"]),
+]
+
+
+def installed_set():
+    try:
+        out = subprocess.run(["pacman", "-Qq"], capture_output=True, text=True, timeout=10).stdout
+        return set(out.split())
+    except (OSError, subprocess.SubprocessError):
+        return set()
+
+
+def status():
+    st = {"gpu": [], "vendor": [], "part": []}
+    try:
+        out = subprocess.run(["bash", TOOL, "status"], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    for line in out.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            if k in ("gpu", "vendor", "part"):
+                st[k].append(v)
+            else:
+                st[k] = v
+    st["pkgs"] = installed_set()
+    return st
+
+
+def terminal(args, title):
+    script = ("bash " + " ".join("'" + a.replace("'", "'\\''") + "'" for a in args)
+              + "; echo; read -rp 'Готово. Enter — закрыть окно '")
+    for term in (["kitty", "--class", "vendetta-games", "--title", title, "-e"], ["alacritty", "-e"], ["foot"]):
+        if shutil.which(term[0]):
+            subprocess.Popen(term + ["bash", "-c", script], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+    return False
+
+
+def hub_css():
+    try:
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader("vendetta_hub", os.path.join(BIN, "furry-niri-hub"))
+        spec = importlib.util.spec_from_loader("vendetta_hub", loader)
+        hub = importlib.util.module_from_spec(spec)
+        loader.exec_module(hub)
+        return hub.dynamic_css().decode("utf-8")
+    except Exception:
+        return (".title { color: #ff2442; font-size: 180%; font-weight: 900; } .card { background: #18121a; "
+                "border-radius: 16px; padding: 12px; } .tile { border-radius: 14px; padding: 9px; }"
+                " .mode.on { background: #ff2442; color: #fff; }")
+
+
+EXTRA = """
+.title { font-size: 170%; letter-spacing: 6px; }
+.section { font-weight: 800; font-size: 108%; color: rgba(255,255,255,0.88); }
+.good { color: #5dff9a; font-weight: 800; }
+.bad { color: #ff6b7e; font-weight: 800; }
+.gpu { font-family: monospace; }
+.tile check { margin: 2px; }
+.small { font-size: 90%; }
+"""
+
+
+def gui():
+    import warnings
+    warnings.filterwarnings("ignore", category=DeprecationWarning)
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    from gi.repository import Gdk, GLib, Gtk
+
+    app = Gtk.Application(application_id="io.vendettaos.Games")
+
+    def activate(a):
+        if a.get_windows():
+            a.get_windows()[0].present()
+            return
+        css = Gtk.CssProvider()
+        css.load_from_string(hub_css() + EXTRA)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        win = Gtk.ApplicationWindow(application=a, title="🎮 Игры и драйверы — Vendetta OS")
+        try:
+            g = Gdk.Display.get_default().get_monitors().get_item(0).get_geometry()
+            win.set_default_size(min(1080, int(g.width * 0.92)), min(760, int(g.height * 0.88)))
+        except (AttributeError, TypeError):
+            win.set_default_size(1080, 760)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", lambda _c, kv, *_: (win.close(), True)[1] if kv == Gdk.KEY_Escape else False)
+        win.add_controller(keys)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(root, "set_margin_" + m)(18)
+        win.set_child(root)
+        head = Gtk.Box(spacing=12)
+        head.append(Gtk.Label(label="🎮 ИГРЫ И ДРАЙВЕРЫ", xalign=0, css_classes=["title"]))
+        head.append(Gtk.Label(label="все драйверы и всё для игр — из интернета, в один клик", xalign=0,
+                              hexpand=True, valign=Gtk.Align.CENTER, css_classes=["sub"]))
+        root.append(head)
+
+        # ── drivers: graphics, sound, network, Bluetooth, CPU ──
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["card"])
+        top = Gtk.Box(spacing=12)
+        top.append(Gtk.Label(label="🧩  Драйверы", xalign=0, hexpand=True, css_classes=["section"]))
+        drv_btn = Gtk.Button(label="⬇  Установить все драйверы", css_classes=["mode", "on"])
+        top.append(drv_btn)
+        card.append(top)
+        rows = {}
+        for key, icon, title_ in (("gpu", "🖥", "Видеокарта"), ("sound", "🔊", "Звук"), ("net", "📶", "Сеть и Wi-Fi"),
+                                  ("bt", "ᛒ", "Bluetooth"), ("ucode", "⚙", "Процессор")):
+            r = Gtk.Box(spacing=10)
+            r.append(Gtk.Label(label=icon, width_chars=2))
+            r.append(Gtk.Label(label=title_, xalign=0, width_chars=13, css_classes=["name"]))
+            mark = Gtk.Label(label="…", width_chars=2)
+            r.append(mark)
+            txt = Gtk.Label(xalign=0, hexpand=True, wrap=True, css_classes=["sub"])
+            r.append(txt)
+            card.append(r)
+            rows[key] = (mark, txt)
+        extra_lbl = Gtk.Label(xalign=0, wrap=True, css_classes=["foot"])
+        card.append(extra_lbl)
+        root.append(card)
+
+        # ── games ──
+        row = Gtk.Box(spacing=12)
+        row.append(Gtk.Label(label="Для игр — отметь, что поставить", xalign=0, hexpand=True,
+                             css_classes=["section"]))
+        all_btn = Gtk.Button(label="Отметить всё", css_classes=["mode"])
+        row.append(all_btn)
+        root.append(row)
+        grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=4, min_children_per_line=2,
+                           column_spacing=12, row_spacing=12, homogeneous=True)
+        checks, states = {}, {}
+        for gid, ico, name, desc, _p in GAMES:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["tile"])
+            top = Gtk.Box(spacing=8)
+            top.append(Gtk.Label(label=ico, css_classes=["ico"]))
+            top.append(Gtk.Label(label=name, xalign=0, hexpand=True, css_classes=["name"]))
+            cb = Gtk.CheckButton()
+            top.append(cb)
+            box.append(top)
+            box.append(Gtk.Label(label=desc, xalign=0, wrap=True, max_width_chars=26, css_classes=["sub"]))
+            stl = Gtk.Label(xalign=0, css_classes=["small"])
+            box.append(stl)
+            grid.append(box)
+            checks[gid], states[gid] = cb, stl
+        sc = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        sc.set_child(grid)
+        root.append(sc)
+
+        bar = Gtk.Box(spacing=10)
+        msg = Gtk.Label(xalign=0, hexpand=True, wrap=True, css_classes=["sub"])
+        bar.append(msg)
+        close = Gtk.Button(label="Закрыть", css_classes=["mode"])
+        go = Gtk.Button(label="⬇  Установить выбранное", css_classes=["mode", "on"])
+        bar.append(close)
+        bar.append(go)
+        root.append(bar)
+        root.append(Gtk.Label(label="Игровой режим (Mod+G) включается сам, когда запускается игра · Esc — закрыть",
+                              xalign=0, css_classes=["foot"]))
+
+        cur = {"st": None}
+
+        def apply(st):
+            cur["st"] = st
+            parts = {}
+            for line in st.get("part", []):
+                k, ok_, txt = (line.split("|", 2) + ["", ""])[:3]
+                parts[k] = (ok_ == "1", txt)
+            for k, (mark, txt) in rows.items():
+                ok_, t = parts.get(k, (False, "не удалось проверить"))
+                mark.set_label("✔" if ok_ else "✖")
+                for c in ("good", "bad"):
+                    mark.remove_css_class(c)
+                mark.add_css_class("good" if ok_ else "bad")
+                txt.set_label(t.replace(";", "\n"))
+            good = all(v[0] for v in parts.values()) and bool(parts)
+            drv_btn.set_label("🔄  Проверить и доустановить" if good else "⬇  Установить все драйверы")
+            (drv_btn.remove_css_class if good else drv_btn.add_css_class)("on")
+            notes = []
+            if st.get("cachyos") == "1":
+                notes.append("CachyOS: драйвер подбирает chwd, игры — набор CachyOS (Proton-CachyOS)")
+            if st.get("multilib") != "1":
+                notes.append("32-битные библиотеки (multilib) включатся при установке")
+            notes.append("после установки драйверов — перезагрузка")
+            extra_lbl.set_label(" · ".join(notes))
+            for gid, _i, _n, _d, pk in GAMES:
+                inst = any(p in st["pkgs"] for p in pk)
+                states[gid].set_label("✔ установлено" if inst else "не установлено")
+                for c in ("good", "sub"):
+                    states[gid].remove_css_class(c)
+                states[gid].add_css_class("good" if inst else "sub")
+                if inst:
+                    checks[gid].set_active(False)
+                checks[gid].set_sensitive(not inst)
+            return False
+
+        def refresh():
+            threading.Thread(target=lambda: GLib.idle_add(apply, status()), daemon=True).start()
+            return True
+
+        def install_driver(*_):
+            if terminal([TOOL, "all"], "Vendetta OS — драйверы"):
+                msg.set_label("В терминале введи пароль — статус здесь обновится сам")
+            else:
+                msg.set_label("Нет терминала: запусти  vendetta-drivers all")
+
+        def install_games(*_):
+            sel = [gid for gid, cb in checks.items() if cb.get_active()]
+            if not sel:
+                msg.set_label("Отметь, что поставить (или «Отметить всё»)")
+                return
+            if terminal([TOOL, "games", *sel], "Vendetta OS — игры"):
+                msg.set_label("Ставлю: " + ", ".join(sel) + " — введи пароль в терминале")
+            else:
+                msg.set_label("Нет терминала: запусти  vendetta-drivers games " + " ".join(sel))
+
+        def mark_all(*_):
+            for cb in checks.values():
+                if cb.get_sensitive():
+                    cb.set_active(True)
+
+        drv_btn.connect("clicked", install_driver)
+        go.connect("clicked", install_games)
+        all_btn.connect("clicked", mark_all)
+        close.connect("clicked", lambda *_: win.close())
+        refresh()
+        GLib.timeout_add(3000, refresh)
+        win.present()
+
+    app.connect("activate", activate)
+    app.run([sys.argv[0]])
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] in (["-h"], ["--help"]):
+        print(__doc__)
+    else:
+        gui()

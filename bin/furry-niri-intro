@@ -12,10 +12,14 @@ import datetime
 import math
 import os
 import random
+import shutil
+import subprocess
 import sys
 
 CFG = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
 OFF = os.path.join(CFG, "furry-niri", "intro-off")
+STATE = os.path.join(CFG, "furry-niri")
+VIDEO = os.path.join(STATE, "intro-video")
 CREST = os.path.join(CFG, "noctalia", "stickers", "vendetta-crest.png")
 TITLE = "† VENDETTA OS †"  # † (dagger) exists in every font, ✝ does not
 TOTAL = 4.2  # seconds, fade-out included
@@ -188,6 +192,114 @@ def show():
     app.run([])
 
 
+def settings():
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk
+
+    class IntroSettings(Gtk.Application):
+        def __init__(self):
+            super().__init__(application_id="io.furryniri.IntroSettings")
+
+        def do_activate(self):
+            win = Gtk.ApplicationWindow(application=self, title="✝ Интро при включении")
+            win.set_default_size(520, 310)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
+                          margin_top=24, margin_bottom=24, margin_start=24, margin_end=24)
+            title = Gtk.Label(label="✝ Интро при включении", xalign=0)
+            title.add_css_class("title-1")
+            box.append(title)
+            row = Gtk.Box(spacing=12)
+            row.append(Gtk.Label(label="Показывать при входе в систему", xalign=0, hexpand=True))
+            enabled = Gtk.Switch(active=not os.path.exists(OFF), valign=Gtk.Align.CENTER)
+            enabled.connect("notify::active", lambda w, *_: set_enabled(w.get_active()))
+            row.append(enabled)
+            box.append(row)
+
+            video_label = Gtk.Label(label="", xalign=0, wrap=True)
+            box.append(video_label)
+
+            def refresh_video():
+                try:
+                    path = open(VIDEO, encoding="utf-8").read().strip()
+                    video_label.set_text("Своё видео: " + os.path.basename(path) if path else
+                                         "Сейчас используется стандартное интро Vendetta.")
+                except OSError:
+                    video_label.set_text("Сейчас используется стандартное интро Vendetta.")
+
+            def choose_video(_button):
+                chooser = Gtk.FileChooserNative.new("Выбрать видео для интро", win,
+                                                    Gtk.FileChooserAction.OPEN,
+                                                    "Выбрать", "Отмена")
+                filt = Gtk.FileFilter()
+                filt.set_name("Видео")
+                for pattern in ("*.mp4", "*.webm", "*.mkv", "*.mov", "*.avi", "*.m4v", "*.gif"):
+                    filt.add_pattern(pattern)
+                chooser.add_filter(filt)
+
+                def response(dialog, result):
+                    if result == Gtk.ResponseType.ACCEPT:
+                        src = dialog.get_file().get_path()
+                        ext = os.path.splitext(src)[1].lower()
+                        if ext not in (".mp4", ".webm", ".mkv", ".mov", ".avi", ".m4v", ".gif"):
+                            video_label.set_text("Выбери видео: MP4, WebM, MKV, MOV, AVI, M4V или GIF.")
+                        else:
+                            os.makedirs(STATE, exist_ok=True)
+                            dst = os.path.join(STATE, "intro-video" + ext)
+                            try:
+                                shutil.copy2(src, dst)
+                                for old in os.listdir(STATE):
+                                    if old.startswith("intro-video.") and old != os.path.basename(dst):
+                                        os.unlink(os.path.join(STATE, old))
+                                with open(VIDEO, "w", encoding="utf-8") as f:
+                                    f.write(dst + "\n")
+                                refresh_video()
+                            except OSError as e:
+                                video_label.set_text(f"Не удалось сохранить видео: {e}")
+                    dialog.destroy()
+
+                chooser.connect("response", response)
+                chooser.show()
+
+            def reset_video(_button):
+                try:
+                    old = open(VIDEO, encoding="utf-8").read().strip()
+                    if old.startswith(os.path.join(STATE, "intro-video.")):
+                        os.unlink(old)
+                    os.unlink(VIDEO)
+                except OSError:
+                    pass
+                refresh_video()
+
+            buttons = Gtk.Box(spacing=8)
+            choose = Gtk.Button(label="Выбрать своё видео…")
+            choose.connect("clicked", choose_video)
+            buttons.append(choose)
+            reset = Gtk.Button(label="Стандартное интро")
+            reset.connect("clicked", reset_video)
+            buttons.append(reset)
+            box.append(buttons)
+            hint = Gtk.Label(label="Видео сохранится в настройках Vendetta и будет запускаться при входе. Нужен mpv.",
+                             xalign=0, wrap=True)
+            hint.add_css_class("dim-label")
+            box.append(hint)
+            refresh_video()
+            win.set_child(box)
+            win.present()
+
+    def set_enabled(on):
+        os.makedirs(STATE, exist_ok=True)
+        if on:
+            try:
+                os.unlink(OFF)
+            except FileNotFoundError:
+                pass
+        else:
+            open(OFF, "w").close()
+
+    IntroSettings().run([])
+
+
 def main():
     a = sys.argv[1:]
     cmd = a[0] if a else "show"
@@ -200,8 +312,22 @@ def main():
         elif os.path.exists(OFF):
             os.remove(OFF)
         return
-    if cmd == "login" and os.path.exists(OFF):
-        return
+    if cmd == "settings":
+        return settings()
+    if cmd == "login":
+        if os.path.exists(OFF):
+            return
+        try:
+            video = open(VIDEO, encoding="utf-8").read().strip()
+        except OSError:
+            video = ""
+        if video and os.path.isfile(video):
+            try:
+                subprocess.run(["mpv", "--fullscreen", "--no-osc", "--really-quiet",
+                                "--no-terminal", video], check=False)
+            except OSError:
+                pass
+            return
     show()
 
 

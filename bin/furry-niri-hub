@@ -5,7 +5,7 @@
   furry-niri-hub daemon   start hidden in the background (at login)
 
 Tiles: wallpapers, desktop widget layouts, game mode, auto game mode, colors,
-bar widgets, weather city, languages, hotkeys.
+bar widgets, weather city, languages, hotkeys, login screen.
 """
 import datetime
 import fcntl
@@ -73,14 +73,17 @@ def tiles():
         ("☁", "Погода", "свой город, °C / °F", [b("furry-niri-weather")]),
         ("📶", "Wi-Fi", "выбор сети, пароль, сигнал", [b("furry-niri-wifi")]),
         ("🌐", "Языки", "раскладки клавиатуры", [b("furry-niri-lang")]),
+        ("🖱", "Мышь и действия", "курсор, мышь, тачпад, крышка ноутбука", [b("furry-niri-system-settings"), "cursor"]),
         ("⌨", "Клавиши", "шпаргалка всех горячих клавиш", ["niri", "msg", "action", "show-hotkey-overlay"]),
         ("🪟", "Окна", "обычные, без прозрачности — нажми для стекла" if solid else "стеклянные — нажми для обычных",
          [b("furry-niri-glass"), "toggle"]),
         ("📅", "Обои дня", "вкл — каждый день новые" if daily else "выкл — нажми, чтобы включить",
          [b("furry-niri-daily"), "off" if daily else "on"]),
-        ("✝", "Интро", "V-заставка при входе: вкл" if intro else "V-заставка при входе: выкл",
-         [b("furry-niri-intro"), "off" if intro else "on"]),
-        ("⚙", "Настройки", "Noctalia: всё остальное", ["noctalia", "msg", "settings-toggle"]),
+        ("✝", "Интро", "ИНТРО ОТ МАКСОСИКА",
+         [b("furry-niri-intro"), "settings"]),
+        ("🎮", "Игры и драйверы", "драйвер видеокарты, Steam, Lutris, Heroic…", [b("vendetta-games")]),
+        ("🔐", "Экран входа", "фон, видео, цвета, часы, стиль — без KDE", [b("vendetta-login-settings")]),
+        ("🧩", "Настройки панели", "Noctalia: панель, тема, уведомления, док…", ["noctalia", "msg", "settings-toggle"]),
         *([update] if update else []),
     ]
 

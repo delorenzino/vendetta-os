@@ -95,8 +95,8 @@ capsule_border_width = 1.0
 color                = "on_surface"
 icon_color           = "primary"
 
-start  = ["launcher", "hub", "widgets", "keyboard_layout", "date", "weather", "workspaces", "active_window"]
-center = ["clock"]
+start  = ["launcher", "wallpaperpick", "hub", "widgets", "lang", "music", "date", "weather", "workspaces", "active_window"]
+center = ["taskbar", "clock"]
 end    = ["media", "tray", "notifications", "clipboard", "volume", "control-center", "session"]
 
 [widget.launcher]
@@ -107,12 +107,12 @@ icon_color         = "on_primary"
 [widget.wallpaperpick]
 type       = "custom_button"
 glyph      = "image"
-tooltip    = "ЛКМ — меню приложений · ПКМ — выбрать обои"
+tooltip    = "ЛКМ — выбрать обои · ПКМ — меню приложений"
 icon_color = "primary"
 
     [widget.wallpaperpick.actions]
-    left  = "panel-toggle launcher"
-    right = "panel-toggle wallpaper"
+    left  = "panel-toggle wallpaper"
+    right = "panel-toggle launcher"
 
 # 🎨 button next to the wallpaper picker: recolor the system with any color
 [widget.colorpick]
@@ -177,7 +177,19 @@ icon_color  = "primary"
     left  = "exec @HOME@/.local/bin/furry-niri-lang"
     right = "exec @HOME@/.local/bin/furry-niri-lang next"
 
+# 🎵 Background music: click to choose Evolve / Radiant and set its volume
+[widget.music]
+type       = "custom_button"
+glyph      = "music"
+tooltip    = "Фоновая музыка: Evolve / Radiant · выбор трека и громкости"
+icon_color = "primary"
+
+    [widget.music.actions]
+    left  = "exec @HOME@/.local/bin/furry-niri-music"
+    right = "exec @HOME@/.local/bin/furry-niri-music"
+
 [widget.clock]
+format       = "{:%-I:%M %p}"
 capsule_fill = "primary_container"
 color        = "on_primary_container"
 icon_color   = "primary"
@@ -187,6 +199,11 @@ style          = "regular"
 focused_color  = "primary"
 occupied_color = "secondary"
 empty_color    = "surface_container"
+
+# Running windows stay on the taskbar; click an icon to focus/restore it.
+[widget.taskbar]
+show_running         = true
+only_active_workspace = false
 
 [widget.session]
 capsule_fill = "secondary_container"

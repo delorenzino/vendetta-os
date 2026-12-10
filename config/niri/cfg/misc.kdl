@@ -13,10 +13,7 @@ environment {
     GDK_BACKEND "wayland"
 }
 
-cursor {
-    xcursor-theme "capitaine-cursors"
-    xcursor-size 24
-}
+// cursor (theme, size, hiding): cfg/mouse.kdl — ✝ Hub → ⚙ Настройки системы → 🖱
 
 blur {
     passes 2

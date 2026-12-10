@@ -1,0 +1,317 @@
+#!/usr/bin/env bash
+# ✝ Vendetta OS — graphics driver + games (✝ Hub → 🎮 Игры и драйверы).
+#
+#   vendetta-drivers all                every driver this computer needs: graphics, sound, Wi-Fi / network,
+#                                       Bluetooth, firmware, CPU microcode (+ starts their services)
+#   vendetta-drivers drivers            only the graphics driver (+ 32-bit parts for games)
+#   vendetta-drivers games [what…]      games: steam lutris heroic gamescope mangohud gamemode wine goverlay
+#                                       (nothing = everything; on CachyOS: its whole gaming set)
+#   vendetta-drivers check              exit 0 if the graphics driver is in place (check-all: everything)
+#   vendetta-drivers status             what is detected / installed (for the Hub window)
+#   vendetta-drivers firstboot          at the first login: no driver yet → a terminal opens and installs it
+#
+# Run as your normal user: sudo asks for the password itself.
+# shellcheck disable=SC2046  # package lists are split into words on purpose
+set -euo pipefail
+
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
+ST="$CFG/furry-niri"
+G=$'\e[1;32m'; R=$'\e[1;31m'; W=$'\e[1;37m'; N=$'\e[0m'
+log()  { printf '%s[ ✝ ]%s %s\n' "$G" "$N" "$*"; }
+ok()   { printf '%s[ OK ]%s %s\n' "$G" "$N" "$*"; }
+warn() { printf '%s[ !! ]%s %s\n' "$R" "$N" "$*"; }
+
+cachyos() { command -v chwd >/dev/null 2>&1 || pacman -Si cachyos-gaming-meta >/dev/null 2>&1; }
+gpus() { lspci -nn 2>/dev/null | grep -Ei 'vga|3d controller|display controller' | sed 's/^[0-9a-f:.]* //' || true; }
+has() { pacman -Q "$1" >/dev/null 2>&1; }
+multilib_on() { pacman-conf --repo-list 2>/dev/null | grep -qx multilib; }
+
+vendors() {  # amd intel nvidia vm (one per line)
+  local l
+  l="$(gpus)"
+  grep -Eqi 'amd|ati |radeon' <<<"$l" && echo amd
+  grep -qi intel <<<"$l" && echo intel
+  grep -qi nvidia <<<"$l" && echo nvidia
+  grep -Eqi 'virtio|vmware|qxl|virtualbox|bochs|cirrus|red hat' <<<"$l" && echo vm
+  return 0
+}
+
+nvidia_old() {  # Maxwell / Pascal and older: the open kernel module doesn't support them
+  gpus | grep -i nvidia | grep -Eqi '\[?\b(GM|GP|GK|GF)[0-9]{3}'
+}
+
+nvidia_ok() { pacman -Qq 2>/dev/null | grep -Eq '^nvidia(-[0-9]+xx)?-utils$'; }
+
+check() {
+  local v ok_=0
+  while read -r v; do
+    case "$v" in
+      amd)    has vulkan-radeon || ok_=1 ;;
+      intel)  has vulkan-intel || ok_=1 ;;
+      nvidia) nvidia_ok || ok_=1 ;;
+    esac
+  done < <(vendors)
+  return $ok_
+}
+
+lib32_pkgs() {  # 32-bit Vulkan for Steam / Proton
+  local v
+  while read -r v; do
+    case "$v" in
+      amd)    echo lib32-vulkan-radeon ;;
+      intel)  echo lib32-vulkan-intel ;;
+      nvidia) echo lib32-nvidia-utils ;;
+    esac
+  done < <(vendors)
+  echo lib32-mesa
+}
+
+enable_multilib() {
+  multilib_on && return 0
+  if grep -q '^#\[multilib\]' /etc/pacman.conf; then
+    log "Включаю репозиторий multilib (32-битные библиотеки для игр)…"
+    sudo cp -a /etc/pacman.conf /etc/pacman.conf.before-vendetta
+    sudo sed -i '/^#\[multilib\]$/,/^#Include/ s/^#//' /etc/pacman.conf
+    sudo pacman -Sy --noconfirm
+  fi
+  multilib_on || { warn "multilib не включился — 32-битные части (Steam) не поставятся"; return 1; }
+}
+
+pac() { sudo pacman -S --needed --noconfirm "$@"; }
+
+aur_install() {
+  local p="$1" d
+  if command -v paru >/dev/null; then paru -S --needed --noconfirm "$p" && return 0; fi
+  if command -v yay >/dev/null; then yay -S --needed --noconfirm "$p" && return 0; fi
+  pac base-devel git >/dev/null || return 1
+  d="$(mktemp -d)"
+  if git clone -q --depth 1 "https://aur.archlinux.org/$p.git" "$d/$p" && [[ -f "$d/$p/PKGBUILD" ]]; then
+    (cd "$d/$p" && makepkg -si --needed --noconfirm) && { rm -rf "$d"; return 0; }
+  fi
+  rm -rf "$d"
+  return 1
+}
+
+# install a list one by one, so one missing package doesn't stop the rest
+pac_each() {
+  local p failed=()
+  pac "$@" 2>/dev/null && return 0
+  for p in "$@"; do
+    pac "$p" || aur_install "$p" || failed+=("$p")
+  done
+  ((${#failed[@]} == 0)) || { warn "Не поставились: ${failed[*]}"; return 1; }
+}
+
+cmd_drivers() {
+  local list=() v k h
+  printf '%sВидеокарта:%s\n' "$W" "$N"; gpus | sed 's/^/  /'
+  [[ -n "$(gpus)" ]] || { warn "Видеокарта не найдена (lspci)"; }
+  if cachyos && command -v chwd >/dev/null; then
+    log "CachyOS: ставлю драйвер автоматически (chwd)…"
+    sudo chwd -a || warn "chwd не справился — пробую вручную"
+  fi
+  while read -r v; do
+    case "$v" in
+      amd)    list+=(mesa vulkan-radeon) ;;
+      intel)  list+=(mesa vulkan-intel intel-media-driver) ;;
+      vm)     list+=(mesa) ;;
+      nvidia)
+        if ! nvidia_ok; then
+          if nvidia_old; then
+            warn "NVIDIA старого поколения (GTX 9xx / 10xx и старше): нужен драйвер 580xx из AUR"
+            list+=(nvidia-580xx-dkms nvidia-580xx-utils)
+          else
+            list+=(nvidia-open-dkms nvidia-utils)
+          fi
+          # kernel headers for every installed kernel (the driver is built for each)
+          for k in /usr/lib/modules/*/pkgbase; do
+            [[ -f "$k" ]] && h="$(cat "$k")-headers" && list+=("$h")
+          done
+        fi
+        ;;
+    esac
+  done < <(vendors)
+  if ((${#list[@]})); then
+    log "Ставлю: ${list[*]}"
+    pac_each "${list[@]}" || true
+  fi
+  if enable_multilib; then
+    mapfile -t l32 < <(lib32_pkgs)
+    pac_each "${l32[@]}" || true
+  fi
+  if check; then
+    mkdir -p "$ST"; : > "$ST/drivers-done"
+    ok "Драйвер видеокарты на месте"
+    if vendors | grep -q nvidia; then printf '%sПерезагрузи компьютер, чтобы драйвер NVIDIA заработал.%s\n' "$W" "$N"; fi
+  else
+    warn "Драйвер поставился не полностью — посмотри сообщения выше"
+    return 1
+  fi
+}
+
+declare -A GAME_PKGS=(
+  [steam]="steam"
+  [lutris]="lutris"
+  [heroic]="heroic-games-launcher-bin"
+  [gamescope]="gamescope"
+  [mangohud]="mangohud lib32-mangohud"
+  [gamemode]="gamemode lib32-gamemode"
+  [wine]="wine-staging winetricks"
+  [goverlay]="goverlay"
+)
+GAME_ORDER=(steam lutris heroic gamescope mangohud gamemode wine goverlay)
+
+cmd_games() {
+  local what=("$@") pk=() w
+  ((${#what[@]})) || what=("${GAME_ORDER[@]}")
+  enable_multilib || true
+  mapfile -t l32 < <(lib32_pkgs)
+  if cachyos && pacman -Si cachyos-gaming-meta >/dev/null 2>&1; then
+    # CachyOS: its own tuned set (Proton-CachyOS, wine, libraries) + the launchers
+    log "CachyOS: ставлю игровой набор (cachyos-gaming-meta)…"
+    pac_each cachyos-gaming-meta || true
+    if [[ " ${what[*]} " == *" steam "* && " ${what[*]} " == *" lutris "* && " ${what[*]} " == *" heroic "* ]]; then
+      pac_each cachyos-gaming-applications || true
+    fi
+  fi
+  for w in "${what[@]}"; do
+    [[ -n "${GAME_PKGS[$w]:-}" ]] || { warn "Не знаю «$w» — пропускаю"; continue; }
+    # shellcheck disable=SC2206
+    pk+=(${GAME_PKGS[$w]})
+  done
+  log "Ставлю: ${pk[*]} ${l32[*]}"
+  pac_each "${pk[@]}" "${l32[@]}" || true
+  ok "Готово. Игры — в лаунчере (Mod+Space); игровой режим включится сам."
+}
+
+# ── everything else the hardware needs ─────────────────────────────────────
+missing() { local p; for p in "$@"; do has "$p" || echo "$p"; done; }
+enabled() { systemctl is-enabled "$1" >/dev/null 2>&1; }
+uenabled() { systemctl --user is-enabled "$1" >/dev/null 2>&1; }
+
+has_bt() { [[ -d /sys/class/bluetooth ]] && [[ -n "$(ls -A /sys/class/bluetooth 2>/dev/null)" ]] \
+           || lsusb 2>/dev/null | grep -qi bluetooth || lspci 2>/dev/null | grep -qi bluetooth; }
+cpu_vendor() { grep -m1 -oE 'GenuineIntel|AuthenticAMD' /proc/cpuinfo 2>/dev/null; }
+
+sound_pkgs()    { echo pipewire pipewire-pulse pipewire-alsa wireplumber alsa-ucm-conf alsa-utils sof-firmware alsa-firmware; }
+net_pkgs()      {
+  echo networkmanager linux-firmware
+  # Broadcom Wi-Fi (BCM43xx) has no driver in the kernel's free set
+  if lspci -nn 2>/dev/null | grep -Ei 'network|wireless' | grep -qi broadcom \
+     && ! lspci -k 2>/dev/null | grep -A3 -i broadcom | grep -q 'in use'; then echo broadcom-wl-dkms; fi
+}
+bt_pkgs()       { has_bt && echo bluez bluez-utils; return 0; }
+ucode_pkgs()    { case "$(cpu_vendor)" in GenuineIntel) echo intel-ucode ;; AuthenticAMD) echo amd-ucode ;; esac; }
+
+# category|ok(1/0)|text   (for the Hub window and firstboot); package lists split on purpose
+# shellcheck disable=SC2046
+why() { if [[ -n "$1" ]]; then echo "нет: $1"; else echo "$2"; fi; }
+part_sound() {
+  local m; m="$(missing $(sound_pkgs) | tr '\n' ' ')"
+  if [[ -z "$m" ]] && uenabled pipewire.socket && uenabled wireplumber.service; then
+    echo "sound|1|PipeWire, прошивки звука"
+  else echo "sound|0|$(why "$m" "службы звука выключены")"; fi
+}
+part_net() {
+  local m; m="$(missing $(net_pkgs) | tr '\n' ' ')"
+  if [[ -z "$m" ]] && enabled NetworkManager.service; then echo "net|1|NetworkManager, прошивки Wi-Fi"
+  else echo "net|0|$(why "$m" "NetworkManager выключен")"; fi
+}
+part_bt() {
+  has_bt || { echo "bt|1|адаптера Bluetooth нет — не нужен"; return; }
+  local m; m="$(missing $(bt_pkgs) | tr '\n' ' ')"
+  if [[ -z "$m" ]] && enabled bluetooth.service; then echo "bt|1|BlueZ"
+  else echo "bt|0|$(why "$m" "служба Bluetooth выключена")"; fi
+}
+part_ucode() {
+  local u; u="$(ucode_pkgs)"
+  [[ -z "$u" ]] && { echo "ucode|1|—"; return; }
+  has "$u" && echo "ucode|1|$u (исправления процессора)" || echo "ucode|0|нет: $u"
+}
+part_gpu() {
+  local d; d="$(gpus | sed -E 's/^[^:]*: //; s/ \[[0-9a-f]{4}:[0-9a-f]{4}\]//; s/ \(rev [0-9a-f]+\)//; s/Corporation |, Inc\.|Advanced Micro Devices //g' | paste -sd ';' -)"
+  if check; then echo "gpu|1|${d:-видеокарта}"; else echo "gpu|0|нет драйвера: ${d:-видеокарта}"; fi
+}
+parts() { part_gpu; part_sound; part_net; part_bt; part_ucode; }
+check_all() { ! parts | cut -d'|' -f2 | grep -q 0; }
+
+cmd_all() {
+  local list=()
+  cmd_drivers || true
+  log "Звук, сеть, Bluetooth, прошивки, микрокод процессора…"
+  mapfile -t list < <( { sound_pkgs; net_pkgs; bt_pkgs; ucode_pkgs; } | tr ' ' '\n' | grep -v '^$')
+  # broadcom-wl-dkms is built for the kernel: needs its headers
+  if printf '%s\n' "${list[@]}" | grep -qx broadcom-wl-dkms; then
+    for k in /usr/lib/modules/*/pkgbase; do [[ -f "$k" ]] && list+=("$(cat "$k")-headers"); done
+  fi
+  mapfile -t list < <(missing "${list[@]}")
+  if ((${#list[@]})); then log "Ставлю: ${list[*]}"; pac_each "${list[@]}" || true; fi
+  # services: network, bluetooth (system) and sound (your user)
+  local other
+  if has networkmanager && ! enabled NetworkManager.service; then
+    for other in systemd-networkd iwd dhcpcd; do
+      enabled "$other.service" && sudo systemctl disable "$other.service" && log "$other выключен — сетью управляет NetworkManager"
+    done
+    sudo systemctl enable NetworkManager.service && ok "NetworkManager включится при загрузке"
+  fi
+  if has_bt && has bluez && ! enabled bluetooth.service; then
+    sudo systemctl enable --now bluetooth.service && ok "Bluetooth включён"
+  fi
+  if has pipewire; then
+    systemctl --user enable --now pipewire.socket pipewire-pulse.socket wireplumber.service >/dev/null 2>&1 \
+      && ok "Звук (PipeWire) включён"
+  fi
+  printf '\n%sИтог:%s\n' "$W" "$N"
+  parts | while IFS='|' read -r c st txt; do
+    case "$c" in gpu) c="Видеокарта";; sound) c="Звук";; net) c="Сеть / Wi-Fi";; bt) c="Bluetooth";; ucode) c="Процессор";; esac
+    if [[ "$st" == 1 ]]; then printf '  %s✔%s %-13s %s\n' "$G" "$N" "$c" "$txt"; else printf '  %s✖%s %-13s %s\n' "$R" "$N" "$c" "$txt"; fi
+  done
+  if check_all; then
+    mkdir -p "$ST"; : > "$ST/drivers-done"
+    printf '\n%sВсе драйверы на месте. Перезагрузи компьютер, чтобы всё заработало.%s\n' "$W" "$N"
+  else
+    warn "Не всё встало — посмотри сообщения выше (или пришли их)"
+    return 1
+  fi
+}
+
+cmd_status() {
+  echo "cachyos=$(cachyos && echo 1 || echo 0)"
+  echo "multilib=$(multilib_on && echo 1 || echo 0)"
+  echo "driver=$(check && echo 1 || echo 0)"
+  parts | sed 's/^/part=/'
+  vendors | sed 's/^/vendor=/'
+  gpus | sed 's/^/gpu=/'
+}
+
+cmd_firstboot() {
+  [[ -f "$ST/drivers-done" ]] && return 0
+  if check_all; then mkdir -p "$ST"; : > "$ST/drivers-done"; return 0; fi
+  local me script
+  me="$(readlink -f "${BASH_SOURCE[0]}")"
+  script="printf '\\e[1;31m✚ VENDETTA OS · первая настройка ✚\\e[0m\\n\\nСтавлю драйверы: видеокарта, звук, Wi-Fi, Bluetooth, прошивки (спросит пароль).\\n\\n'; \
+bash '$me' all; echo; read -rp 'Поставить игры (Steam, Lutris, Heroic, MangoHud…)? [y/N] ' a; \
+case \"\$a\" in [yYдД]*) bash '$me' games ;; esac; echo; read -rp 'Готово. Enter — закрыть окно '"
+  for t in kitty alacritty foot; do
+    if command -v "$t" >/dev/null; then
+      case "$t" in
+        kitty) setsid -f kitty --class vendetta-firstboot --title "Vendetta OS — драйверы" bash -c "$script" ;;
+        foot)  setsid -f foot bash -c "$script" ;;
+        *)     setsid -f "$t" -e bash -c "$script" ;;
+      esac
+      return 0
+    fi
+  done
+  notify-send -a "Vendetta OS" "Нужны драйверы" "Открой ✝ Hub → 🎮 Игры и драйверы" 2>/dev/null || true
+}
+
+case "${1:-}" in
+  all)       cmd_all ;;
+  drivers)   cmd_drivers ;;
+  check-all) check_all ;;
+  games)     shift; cmd_games "$@" ;;
+  check)     check ;;
+  status)    cmd_status ;;
+  firstboot) cmd_firstboot ;;
+  *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

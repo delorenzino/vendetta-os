@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# ✝ Vendetta OS — remove KDE Plasma completely (and its apps, SDDM, Plasma Login, KWallet), safely:
+#   1. checks that you log in through the Vendetta login screen (otherwise: black screen after removal)
+#   2. protects everything Vendetta OS needs (sound, network, drivers, niri, Noctalia, login, keyring…)
+#   3. shows exactly what goes away and asks
+#   4. removes, cleans the login settings, switches the cursor if it was KDE's
+#
+#   vendetta-remove-kde
+set -uo pipefail
+export LC_ALL=C   # pacman messages in English: they are parsed below
+
+G=$'\e[1;32m'; R=$'\e[1;31m'; Y=$'\e[1;33m'; W=$'\e[1;37m'; N=$'\e[0m'
+log()  { printf '%s[ ✝ ]%s %s\n' "$G" "$N" "$*"; }
+ok()   { printf '%s[ OK ]%s %s\n' "$G" "$N" "$*"; }
+warn() { printf '%s[ !! ]%s %s\n' "$Y" "$N" "$*"; }
+die()  { printf '%s[ ✖ ]%s %s\n' "$R" "$N" "$*"; exit 1; }
+ask()  { local a; read -rp "$(printf '%s%s [y/N] %s' "$W" "$1" "$N")" a </dev/tty || a=n; [[ "$a" == [yYдД]* ]]; }
+
+[[ $EUID -ne 0 ]] || die "Запускай НЕ от root (без sudo) — пароль спросят сами."
+printf '%s✚ ━━━━━━━━  VENDETTA OS · удаление KDE Plasma  ━━━━━━━━ ✚%s\n\n' "$R" "$N"
+
+# ── 1. login must not depend on KDE ─────────────────────────────
+dm="$(basename "$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || echo none)" .service)"
+if [[ "$dm" != greetd ]]; then
+  die "Сейчас экран входа — $dm (KDE). Сначала: vendetta-login install, перезагрузка, вход — потом этот скрипт."
+fi
+ok "Экран входа — Vendetta (greetd)"
+
+# ── 2. protect what Vendetta OS needs ────────────────────────────
+KEEP=(
+  pipewire pipewire-pulse pipewire-alsa pipewire-jack wireplumber sof-firmware alsa-firmware alsa-ucm-conf alsa-utils
+  networkmanager wpa_supplicant iwd bluez bluez-utils upower power-profiles-daemon polkit
+  linux-firmware amd-ucode intel-ucode mesa lib32-mesa vulkan-radeon lib32-vulkan-radeon vulkan-intel
+  lib32-vulkan-intel intel-media-driver vulkan-icd-loader lib32-vulkan-icd-loader
+  greetd niri noctalia xwayland-satellite xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk
+  nautilus kitty alacritty fuzzel qt6ct qt5-wayland qt6-wayland breeze-icons adwaita-icon-theme adwaita-cursors
+  adw-gtk-theme gnome-keyring libsecret seahorse python-gobject python-cairo gtk4 gtk4-layer-shell libadwaita
+  mpvpaper mpv ffmpeg imagemagick zenity libnotify noto-fonts noto-fonts-emoji noto-fonts-cjk ttf-dejavu
+  ttf-jetbrains-mono-nerd xdg-user-dirs xdg-utils gvfs gvfs-mtp udisks2 dconf
+)
+mapfile -t have < <(pacman -Qq "${KEEP[@]}" 2>/dev/null)
+mapfile -t nv < <(pacman -Qq 2>/dev/null | grep -E '^(nvidia|lib32-nvidia|linux-cachyos.*-nvidia)' || true)
+have+=("${nv[@]}")
+log "Защищаю ${#have[@]} пакетов (звук, сеть, драйверы, niri, Noctalia, вход)… (спросит пароль)"
+sudo pacman -D --asexplicit "${have[@]}" >/dev/null || die "Не получилось защитить пакеты — ничего не удаляю."
+ok "Нужное защищено"
+
+# ── 3. what is KDE ──────────────────────────────────────────────
+mapfile -t KDE < <( { pacman -Qgq plasma kde-applications kde-system kde-utilities kde-graphics kde-multimedia \
+                        kde-network kde-office kde-pim kde-games kde-education kde-sdk kde-accessibility 2>/dev/null
+                      pacman -Qq | grep -Ex 'plasma-meta|plasma-desktop|plasma-workspace|kwin|kde-applications-meta|cachyos-kde-settings|sddm|sddm-kcm|plasma-login-manager|kwallet|kwallet-pam|kwalletmanager|ksshaskpass|kdeplasma-addons|plasma-.*|kde-gtk-config|breeze|breeze-gtk|kscreen|powerdevil|bluedevil|plasma-nm|plasma-pa|xdg-desktop-portal-kde|kinfocenter|systemsettings|discover|spectacle|dolphin|konsole|kate|ark|gwenview|okular|elisa|haruna|kcalc|partitionmanager|plasma-systemmonitor|ktorrent|khelpcenter|kdeconnect|kio-extras|ffmpegthumbs|kdegraphics-thumbnailers|kde-cli-tools|kmenuedit|krdp|kwrited|milou|oxygen|oxygen-sounds|plymouth-kcm|print-manager|sweeper|filelight|kfind|kcharselect|kdialog|yakuake'; } \
+                    | grep -vxF -f <(printf '%s\n' "${have[@]}") | sort -u)
+if ((${#KDE[@]} == 0)); then ok "KDE Plasma уже не установлена"; exit 0; fi
+log "Пакетов KDE: ${#KDE[@]}"
+
+# what pacman would remove (targets + KDE libraries nothing else needs).
+# The dry run is -Rs / -Rcs: pacman refuses --print together with -n (nosave); the real removal adds -n.
+plan() { sudo pacman "$1" --print --print-format '%n' "${KDE[@]}" 2>&1; }
+OUT="$(plan -Rs)"; MODE=-Rns
+if grep -q 'invalid option\|unable to lock\|you cannot perform' <<<"$OUT"; then
+  printf '%s\n' "$OUT"; die "pacman не запустился (см. выше) — ничего не удалено."
+fi
+if grep -q 'breaks dependency\|could not satisfy' <<<"$OUT"; then
+  # some non-KDE programs use KDE parts: list them, offer to remove them too (-c)
+  BLOCK="$(grep -oE "required by [^ ]+" <<<"$OUT" | awk '{print $3}' | sort -u)"
+  NEEDED="$(grep -xF -f <(printf '%s\n' "${have[@]}") <<<"$BLOCK" || true)"
+  if [[ -n "$NEEDED" ]]; then
+    grep -E "breaks dependency" <<<"$OUT" | sed 's/^/      /'
+    die "Части KDE нужны пакетам Vendetta OS ($(tr '\n' ' ' <<<"$NEEDED")) — остановился, ничего не удалено. Пришли это сообщение."
+  fi
+  warn "Эти программы не из KDE, но используют его части — их тоже придётся удалить:"
+  sed 's/^/      /' <<<"$BLOCK"
+  ask "Удалить их вместе с KDE?" || die "Отменено — ничего не удалено. Если какая-то из них нужна, напиши, оставим часть KDE для неё."
+  OUT="$(plan -Rcs)"; MODE=-Rcns
+  grep -q '^error' <<<"$OUT" && { printf '%s\n' "$OUT"; die "pacman всё равно отказывается — пришли этот текст."; }
+fi
+LIST="$(grep -v '^::\|^warning\|^error\|^$' <<<"$OUT" | sort -u)"
+# never: nothing Vendetta OS needs may be in the list
+BAD="$(grep -xF -f <(printf '%s\n' "${have[@]}") <<<"$LIST" || true)"
+[[ -z "$BAD" ]] || die "В список попало нужное ($(tr '\n' ' ' <<<"$BAD")) — остановился, ничего не удалено. Пришли это сообщение."
+
+printf '\n%sБудет удалено пакетов: %s%s\n' "$W" "$(wc -l <<<"$LIST")" "$N"
+column -c "$(tput cols 2>/dev/null || echo 100)" <<<"$LIST" 2>/dev/null || cat <<<"$LIST"
+printf '\n%sОстанется всё для Vendetta OS: вход, звук, сеть, Wi-Fi, Bluetooth, драйвер видеокарты, niri, Noctalia, Nautilus, kitty.%s\n' "$G" "$N"
+warn "Пароли, сохранённые в KWallet (Chrome, Brave…), пропадут — экспортируй их сейчас, если нужны."
+ask "Удалить KDE Plasma?" || die "Отменено — ничего не удалено."
+
+# ── 4. remove ───────────────────────────────────────────────────
+sudo pacman "$MODE" --noconfirm "${KDE[@]}" || die "pacman не смог удалить — посмотри сообщения выше (ничего не удалено, если была ошибка)."
+ok "KDE Plasma удалена"
+
+# login settings: KWallet is gone
+if [[ -f /etc/pam.d/greetd ]] && grep -q 'pam_kwallet5' /etc/pam.d/greetd && [[ ! -e /usr/lib/security/pam_kwallet5.so ]]; then
+  sudo sed -i '/pam_kwallet5.so.*# vendetta-login$/d' /etc/pam.d/greetd && ok "Строка KWallet убрана из настроек входа"
+fi
+# cursor: if it was Breeze, it falls back to the remaining theme now
+if command -v vendetta-mouse >/dev/null || [[ -x "$HOME/.local/bin/vendetta-mouse" ]]; then
+  python3 "$HOME/.local/bin/vendetta-mouse" apply >/dev/null 2>&1 && ok "Курсор пересобран"
+fi
+printf '\n%s✔ Готово. Перезагрузи компьютер.%s\n' "$W" "$N"

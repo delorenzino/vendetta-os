@@ -1,0 +1,716 @@
+#!/usr/bin/env python3
+"""✝ Vendetta OS — login screen (greeter for greetd). No KDE / Plasma / SDDM needed.
+
+greetd starts it (through vendetta-greeter-session, inside a tiny niri) as the "greeter" user:
+pick a user, type the password, pick a session — greetd checks it with PAM and starts the session.
+Logging out of the desktop brings you back here.
+
+Its look is set in ✝ Hub → 🔐 Экран входа (vendetta-login-settings) and stored in
+/var/lib/vendetta-greeter/theme/theme.json (+ the background picture / video next to it).
+
+  vendetta-greeter                      normal mode (needs $GREETD_SOCK, set by greetd)
+  vendetta-greeter --demo [theme.json]  look at it in a window without greetd ("wrong" = wrong password)
+"""
+import json
+import os
+import pwd
+import shlex
+import socket
+import struct
+import sys
+import threading
+import time
+
+ETC = "/etc/vendetta-greeter"
+THEME_DIR = "/var/lib/vendetta-greeter/theme"
+STATE_DIR = "/var/cache/vendetta-greeter"
+STATE = os.path.join(STATE_DIR, "state.json")
+SESSION_DIRS = ["/usr/share/wayland-sessions", "/usr/local/share/wayland-sessions"]
+X_SESSION_DIRS = ["/usr/share/xsessions", "/usr/local/share/xsessions"]
+DEMO = "--demo" in sys.argv
+VIDEO_EXT = (".mp4", ".webm", ".mkv", ".mov", ".gif", ".avi")
+
+MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля",
+          "августа", "сентября", "октября", "ноября", "декабря"]
+DAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+
+# every setting of the look, with its default (the settings window uses the same list)
+DEFAULTS = {
+    "bg_mode": "system",        # system | image | video | color | gradient
+    "bg": "",                   # picture / video file (in the theme folder)
+    "poster": "",               # still frame of the video (shown while it loads / if video can't play)
+    "color1": "#14060b",
+    "color2": "#3a0716",
+    "angle": 160,
+    "dim": 35,                  # 0..90 % darker
+    "blur": 0,                  # 0..100
+    "accent_mode": "system",    # system (from the wallpaper colors) | custom
+    "accent": "#ff2442",
+    "glow": True,
+    "card_opacity": 72,         # 0..100
+    "radius": 22,               # 0..40 px
+    "position": "center",       # center | left | right
+    "logo": "crest",            # crest | custom | none
+    "logo_file": "",
+    "title": "† VENDETTA OS †",
+    "greeting": "С возвращением, {name}",
+    "show_clock": True,
+    "clock_24h": True,
+    "clock_size": 88,           # 48..150 px
+    "show_date": True,
+    "show_power": True,
+    "show_hint": True,
+}
+
+
+# ── look ─────────────────────────────────────────────────────────────────────
+def read_env(path):
+    out = {}
+    try:
+        for line in open(path, encoding="utf-8"):
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+def hex_color(value, fallback):
+    v = (value or "").strip().lstrip("#")
+    if len(v) == 6:
+        try:
+            int(v, 16)
+            return "#" + v.lower()
+        except ValueError:
+            pass
+    return fallback
+
+
+def clamp(v, lo, hi, fallback):
+    try:
+        return max(lo, min(hi, int(v)))
+    except (TypeError, ValueError):
+        return fallback
+
+
+def load_theme(path=None):
+    """theme.json → clean dict (every value checked: the file is written by a normal user)."""
+    base = os.path.dirname(path) if path else THEME_DIR
+    raw = {}
+    try:
+        raw = json.load(open(path or os.path.join(THEME_DIR, "theme.json"), encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raw = {}
+    except (OSError, ValueError):
+        raw = {}
+    t = dict(DEFAULTS)
+    if not raw:  # first version of the login screen kept its look in /etc
+        old = read_env(os.path.join(ETC, "theme.env"))
+        if old.get("ACCENT"):
+            t["accent"] = old["ACCENT"]
+        for name in ("background.png", "background.jpg", "background.jpeg", "background.webp"):
+            if os.path.isfile(os.path.join(ETC, name)):
+                t["bg_mode"], t["bg"] = "image", os.path.join(ETC, name)
+                break
+        return finish(t, base, trusted=True)
+    for k, d in DEFAULTS.items():
+        v = raw.get(k, d)
+        if isinstance(d, bool):
+            t[k] = bool(v)
+        elif isinstance(d, int):
+            t[k] = v
+        else:
+            t[k] = str(v) if v is not None else d
+    return finish(t, base, trusted=DEMO)
+
+
+def finish(t, base, trusted):
+    def file_in(name):
+        if not name:
+            return ""
+        # the real login screen only reads files from its own folder (no ../ or /home/… paths)
+        p = name if (trusted and os.path.isabs(name)) else os.path.join(base, os.path.basename(name))
+        return p if os.path.isfile(p) else ""
+
+    if t["bg_mode"] not in ("system", "image", "video", "color", "gradient"):
+        t["bg_mode"] = "system"
+    if t["position"] not in ("center", "left", "right"):
+        t["position"] = "center"
+    if t["logo"] not in ("crest", "custom", "none"):
+        t["logo"] = "crest"
+    t["bg"], t["poster"], t["logo_file"] = file_in(t["bg"]), file_in(t["poster"]), file_in(t["logo_file"])
+    t["color1"] = hex_color(t["color1"], DEFAULTS["color1"])
+    t["color2"] = hex_color(t["color2"], DEFAULTS["color2"])
+    t["accent"] = hex_color(t["accent"], DEFAULTS["accent"])
+    t["angle"] = clamp(t["angle"], 0, 360, 160)
+    t["dim"] = clamp(t["dim"], 0, 90, 35)
+    t["blur"] = clamp(t["blur"], 0, 100, 0)
+    t["card_opacity"] = clamp(t["card_opacity"], 0, 100, 72)
+    t["radius"] = clamp(t["radius"], 0, 40, 22)
+    t["clock_size"] = clamp(t["clock_size"], 48, 150, 88)
+    t["title"] = t["title"][:60]
+    t["greeting"] = t["greeting"][:80]
+    if t["logo"] == "crest":
+        crest = os.path.join(ETC, "crest.png")
+        t["logo_file"] = crest if os.path.isfile(crest) else ""
+    elif t["logo"] == "none":
+        t["logo_file"] = ""
+    return t
+
+
+def rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def list_users():
+    bad_shells = ("nologin", "false", "sync", "shutdown", "halt")
+    users = []
+    for p in pwd.getpwall():
+        if 1000 <= p.pw_uid < 60000 and not p.pw_shell.endswith(bad_shells):
+            full = (p.pw_gecos or "").split(",")[0].strip()
+            users.append((p.pw_name, full or p.pw_name))
+    users.sort(key=lambda u: u[0])
+    return users
+
+
+def parse_desktop(path):
+    data, section = {}, None
+    try:
+        for line in open(path, encoding="utf-8", errors="replace"):
+            line = line.strip()
+            if line.startswith("["):
+                section = line
+                continue
+            if section == "[Desktop Entry]" and "=" in line:
+                k, v = line.split("=", 1)
+                data.setdefault(k.strip(), v.strip())
+    except OSError:
+        return None
+    return data
+
+
+def list_sessions():
+    """[(id, title, cmd list, env list)] — Wayland sessions first, X11 ones through startx if it exists."""
+    seen, out = set(), []
+
+    def add(dirs, wayland):
+        for d in dirs:
+            try:
+                names = sorted(os.listdir(d))
+            except OSError:
+                continue
+            for n in names:
+                if not n.endswith(".desktop"):
+                    continue
+                sid = n[:-8]
+                if sid in seen:
+                    continue
+                e = parse_desktop(os.path.join(d, n))
+                if not e or e.get("Hidden", "").lower() == "true" or e.get("NoDisplay", "").lower() == "true":
+                    continue
+                exe = e.get("Exec", "").strip()
+                if not exe:
+                    continue
+                try:
+                    cmd = shlex.split(exe)
+                except ValueError:
+                    continue
+                cmd = [c for c in cmd if not (c.startswith("%") and len(c) == 2)]
+                try_exec = e.get("TryExec", "") or cmd[0]
+                if not shutil_which(try_exec):
+                    continue  # the session's program is not installed any more (e.g. Plasma removed)
+                desktop = e.get("DesktopNames", "").replace(";", ":").strip(":") or sid
+                title = e.get("Name[ru]") or e.get("Name") or sid
+                if wayland:
+                    env = ["XDG_SESSION_TYPE=wayland"]
+                else:
+                    if not shutil_which("startx"):
+                        continue
+                    cmd = ["startx", "/usr/bin/env"] + cmd
+                    env = ["XDG_SESSION_TYPE=x11"]
+                    title += " (X11)"
+                env += [f"XDG_SESSION_DESKTOP={sid}", f"XDG_CURRENT_DESKTOP={desktop}", f"DESKTOP_SESSION={sid}"]
+                seen.add(sid)
+                out.append((sid, title, cmd, env))
+
+    add(SESSION_DIRS, True)
+    add(X_SESSION_DIRS, False)
+    if not out and shutil_which("niri-session"):
+        out.append(("niri", "Niri", ["niri-session"],
+                    ["XDG_SESSION_TYPE=wayland", "XDG_SESSION_DESKTOP=niri", "XDG_CURRENT_DESKTOP=niri"]))
+    # niri (Vendetta OS) is the default and always on top
+    out.sort(key=lambda s: (s[0] != "niri", s[1].lower()))
+    return out
+
+
+def shutil_which(prog):
+    if os.path.isabs(prog):
+        return os.access(prog, os.X_OK)
+    for d in os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin").split(":"):
+        p = os.path.join(d, prog)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return True
+    return False
+
+
+def load_state():
+    try:
+        return json.load(open(STATE, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(user, session):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        tmp = STATE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"user": user, "session": session}, f)
+        os.replace(tmp, STATE)
+    except OSError:
+        pass
+
+
+# ── greetd IPC: u32 length (native byte order) + JSON ────────────────────────
+class Greetd:
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(path)
+
+    def _recv(self, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = self.sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("greetd закрыл соединение")
+            buf += chunk
+        return buf
+
+    def call(self, **req):
+        data = json.dumps(req).encode()
+        self.sock.sendall(struct.pack("=I", len(data)) + data)
+        (n,) = struct.unpack("=I", self._recv(4))
+        return json.loads(self._recv(n))
+
+
+class FakeGreetd:
+    """--demo: behaves like greetd; the password "wrong" fails."""
+
+    def __init__(self):
+        self.pw = None
+
+    def call(self, **req):
+        time.sleep(0.4)
+        t = req["type"]
+        if t == "create_session":
+            return {"type": "auth_message", "auth_message_type": "secret", "auth_message": "Password: "}
+        if t == "post_auth_message_response":
+            if req.get("response") == "wrong":
+                return {"type": "error", "error_type": "auth_error", "description": "auth failed"}
+            return {"type": "success"}
+        return {"type": "success"}
+
+
+def login(greetd, username, password, cmd, env):
+    """Runs in a thread. Returns (ok, message)."""
+    try:
+        r = greetd.call(type="create_session", username=username)
+        answered = False
+        info = []
+        while True:
+            t = r.get("type")
+            if t == "success":
+                r = greetd.call(type="start_session", cmd=cmd, env=env)
+                if r.get("type") == "success":
+                    return True, ""
+                greetd.call(type="cancel_session")
+                return False, "Сессия не запустилась: " + r.get("description", "ошибка")
+            if t == "error":
+                greetd.call(type="cancel_session")
+                if r.get("error_type") == "auth_error":
+                    return False, "Неверный пароль"
+                return False, r.get("description") or "Ошибка входа"
+            if t == "auth_message":
+                kind = r.get("auth_message_type")
+                if kind in ("secret", "visible"):
+                    if answered:
+                        # PAM wants a second secret (2FA / expired password): not supported here
+                        greetd.call(type="cancel_session")
+                        return False, (r.get("auth_message") or "Нужен дополнительный ввод").strip()
+                    answered = True
+                    r = greetd.call(type="post_auth_message_response", response=password)
+                else:  # info / error text from PAM
+                    msg = (r.get("auth_message") or "").strip()
+                    if msg:
+                        info.append(msg)
+                    r = greetd.call(type="post_auth_message_response")
+                continue
+            greetd.call(type="cancel_session")
+            return False, "Непонятный ответ greetd"
+    except (OSError, ValueError, ConnectionError) as e:
+        try:
+            greetd.call(type="cancel_session")
+        except Exception:
+            pass
+        return False, f"greetd: {e}"
+
+
+
+# ── UI ──────────────────────────────────────────────────────────────────────
+def make_css(t):
+    a = t["accent"]
+    r, g, b = rgb(a)
+    op = t["card_opacity"] / 100.0
+    rad = t["radius"]
+    glow = t["glow"]
+    title_glow = f"text-shadow: 0 0 24px rgba({r},{g},{b},0.55);" if glow else ""
+    card_glow = (f"box-shadow: 0 0 40px rgba({r},{g},{b},0.25), 0 18px 50px rgba(0,0,0,0.6);" if glow
+                 else "box-shadow: 0 18px 50px rgba(0,0,0,0.45);")
+    go_glow = f"box-shadow: 0 0 18px rgba({r},{g},{b},0.55);" if glow else "box-shadow: none;"
+    border = f"rgba({r},{g},{b},{0.45 * max(op, 0.3):.2f})" if op > 0.02 else "transparent"
+    dim = t["dim"] / 100.0
+    if t["bg_mode"] == "color":
+        bg = t["color1"]
+    elif t["bg_mode"] == "gradient":
+        bg = f"linear-gradient({t['angle']}deg, {t['color1']} 0%, {t['color2']} 100%)"
+    else:
+        bg = "#050508"
+    return f"""
+window, .root {{ background: #050508; }}
+.flat {{ background: {bg}; }}
+.shade {{ background: linear-gradient(180deg, rgba(0,0,0,{dim * 0.8:.2f}) 0%, rgba(0,0,0,{dim:.2f}) 55%,
+                                       rgba(0,0,0,{min(0.95, dim + 0.3):.2f}) 100%); }}
+.clock {{ font-family: "JetBrains Mono Nerd Font", "JetBrains Mono", monospace; font-size: {t['clock_size']}px;
+         font-weight: 800; color: #ffffff; {title_glow} }}
+.date  {{ font-size: {max(14, t['clock_size'] // 4.4):.0f}px; color: rgba(255,255,255,0.80); letter-spacing: 2px; }}
+.card {{ background: rgba(10,10,14,{0.92 * op:.2f}); border-radius: {rad}px; padding: 30px 34px;
+        border: 1px solid {border}; {card_glow if op > 0.02 else 'box-shadow: none;'} }}
+.vtitle {{ font-family: "JetBrains Mono Nerd Font", "JetBrains Mono", monospace; font-size: 22px; font-weight: 800;
+         letter-spacing: 6px; color: {a}; }}
+.hello {{ font-size: 15px; color: rgba(255,255,255,0.80); }}
+.card dropdown > button, .card entry, .card passwordentry {{
+        background: rgba(255,255,255,0.07); color: #fff; border-radius: {min(rad, 14)}px; min-height: 42px;
+        border: 1px solid rgba(255,255,255,0.14); box-shadow: none; }}
+.card passwordentry:focus-within, .card entry:focus-within {{ border-color: {a}; box-shadow: 0 0 0 2px rgba({r},{g},{b},0.35); }}
+.card passwordentry text {{ color: #fff; font-size: 16px; }}
+.go {{ background: {a}; color: {'#0b0507' if (0.299 * r + 0.587 * g + 0.114 * b) > 150 else '#ffffff'};
+      font-weight: 800; border-radius: {min(rad, 14)}px; min-height: 42px; min-width: 42px; border: none; {go_glow} }}
+.go:hover {{ background: shade({a}, 1.15); }}
+.go:disabled {{ background: rgba({r},{g},{b},0.4); color: rgba(255,255,255,0.6); }}
+.msg {{ color: #ff6b7e; font-weight: 700; }}
+.msg.info {{ color: rgba(255,255,255,0.7); font-weight: 400; }}
+.caps {{ color: #ffcc66; font-size: 13px; }}
+.power button {{ background: rgba(10,10,14,0.65); color: #fff; border-radius: 14px; min-width: 52px; min-height: 52px;
+                font-size: 20px; border: 1px solid rgba(255,255,255,0.10); }}
+.power button:hover {{ border-color: {a}; color: {a}; }}
+.cap {{ font-size: 11px; color: rgba(255,255,255,0.6); }}
+scrolledwindow, viewport {{ background: transparent; }}
+.shake {{ animation: shake 0.42s linear; }}
+@keyframes shake {{ 0% {{ margin-left: 0; margin-right: 0; }} 15% {{ margin-left: 22px; margin-right: 0; }}
+                   30% {{ margin-left: 0; margin-right: 22px; }} 45% {{ margin-left: 16px; margin-right: 0; }}
+                   60% {{ margin-left: 0; margin-right: 12px; }} 75% {{ margin-left: 6px; margin-right: 0; }}
+                   100% {{ margin-left: 0; margin-right: 0; }} }}
+"""
+
+
+def blurred_texture(path, blur, Gdk, GdkPixbuf):
+    """Picture → texture; blur = shrink and stretch back (cheap, smooth, no extra tools)."""
+    pb = GdkPixbuf.Pixbuf.new_from_file(path)
+    pb = pb.apply_embedded_orientation() or pb
+    w, h = pb.get_width(), pb.get_height()
+    if w > 2560:  # huge pictures: no need for more pixels than a screen
+        pb = pb.scale_simple(2560, max(1, h * 2560 // w), GdkPixbuf.InterpType.BILINEAR)
+        w, h = pb.get_width(), pb.get_height()
+    if blur > 0:
+        k = 1 + blur / 100.0 * 30
+        for _ in range(2):
+            small = pb.scale_simple(max(2, int(w / k)), max(2, int(h / k)), GdkPixbuf.InterpType.BILINEAR)
+            pb = small.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+    return Gdk.Texture.new_for_pixbuf(pb)
+
+
+def background_widget(t, Gdk, GdkPixbuf, GLib, Gtk):
+    """Fills the screen: picture / video / plain color / gradient."""
+    stack = Gtk.Overlay()
+    flat = Gtk.Box(css_classes=["flat"], hexpand=True, vexpand=True)
+    stack.set_child(flat)
+    mode = t["bg_mode"]
+    if mode == "system":  # "as on the desktop": a picture, or the live (video) wallpaper
+        mode = "video" if t["bg"].lower().endswith(VIDEO_EXT) else "image"
+    still = t["bg"] if mode == "image" else t["poster"] if mode == "video" else ""
+    if still:
+        try:
+            pic = Gtk.Picture.new_for_paintable(blurred_texture(still, t["blur"], Gdk, GdkPixbuf))
+            pic.set_content_fit(Gtk.ContentFit.COVER)
+            pic.set_can_shrink(True)
+            stack.add_overlay(pic)
+        except (GLib.Error, TypeError):
+            pass
+    if mode == "video" and t["bg"]:
+        try:
+            media = Gtk.MediaFile.new_for_filename(t["bg"])
+            media.set_loop(True)
+            media.set_muted(True)
+            vid = Gtk.Picture.new_for_paintable(media)
+            vid.set_content_fit(Gtk.ContentFit.COVER)
+            vid.set_can_shrink(True)
+            stack.add_overlay(vid)
+            media.play()
+            stack._media = media  # keep it alive
+        except (GLib.Error, TypeError, AttributeError):
+            pass  # no GStreamer: the still frame (poster) stays
+    return stack
+
+
+def main():
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+
+    theme_arg = next((a for a in sys.argv[1:] if a.endswith(".json")), None) if DEMO else None
+    t = load_theme(theme_arg)
+
+    if DEMO:
+        greetd = FakeGreetd()
+    else:
+        sock = os.environ.get("GREETD_SOCK")
+        if not sock:
+            print("GREETD_SOCK не задан: запускай через greetd или с --demo", file=sys.stderr)
+            return 2
+        greetd = Greetd(sock)
+        try:
+            greetd.call(type="cancel_session")  # leftover from a crashed greeter
+        except Exception:
+            pass
+
+    users = list_users()
+    sessions = list_sessions()
+    state = load_state()
+    app = Gtk.Application(application_id="io.vendettaos.Greeter" + (".Demo" if DEMO else ""))
+    result = {"ok": False}
+
+    def activate(a):
+        prov = Gtk.CssProvider()
+        prov.load_from_string(make_css(t))
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        win = Gtk.ApplicationWindow(application=a, title="Vendetta OS — вход")
+        win.add_css_class("root")
+        overlay = Gtk.Overlay()
+        win.set_child(overlay)
+        overlay.set_child(background_widget(t, Gdk, GdkPixbuf, GLib, Gtk))
+        shade = Gtk.Box(css_classes=["shade"])
+        shade.set_can_target(False)
+        overlay.add_overlay(shade)
+
+        # one column: clock · date · card (center / left / right), nothing overlaps on small screens
+        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        overlay.add_overlay(main_box)
+        scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        main_box.append(scroller)
+        align = {"center": Gtk.Align.CENTER, "left": Gtk.Align.START, "right": Gtk.Align.END}[t["position"]]
+        side = 0 if t["position"] == "center" else 90
+        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, halign=align,
+                         valign=Gtk.Align.CENTER, margin_top=24, margin_bottom=12,
+                         margin_start=side, margin_end=side)
+        scroller.set_child(column)
+        clock = Gtk.Label(css_classes=["clock"], visible=t["show_clock"])
+        date = Gtk.Label(css_classes=["date"], margin_bottom=26, visible=t["show_date"])
+        if not t["show_date"] and t["show_clock"]:
+            clock.set_margin_bottom(22)
+        column.append(clock)
+        column.append(date)
+
+        def tick():
+            now = time.localtime()
+            clock.set_label(time.strftime("%H:%M", now) if t["clock_24h"]
+                            else time.strftime("%I:%M", now).lstrip("0"))
+            date.set_label(f"{DAYS[now.tm_wday]}, {now.tm_mday} {MONTHS[now.tm_mon - 1]}".upper())
+            return True
+
+        tick()
+        GLib.timeout_add_seconds(1, tick)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, halign=Gtk.Align.CENTER,
+                       css_classes=["card"])
+        card.set_size_request(400, -1)
+        if t["logo_file"]:
+            try:
+                tex = Gdk.Texture.new_for_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(t["logo_file"], 176, 176, True))
+                logo = Gtk.Image.new_from_paintable(tex)
+                logo.set_pixel_size(88)
+                card.append(logo)
+            except (GLib.Error, TypeError):
+                pass
+        if t["title"].strip():
+            card.append(Gtk.Label(label=t["title"], css_classes=["vtitle"], wrap=True,
+                                  justify=Gtk.Justification.CENTER))
+        hello = Gtk.Label(css_classes=["hello"], wrap=True, justify=Gtk.Justification.CENTER)
+        card.append(hello)
+
+        user_names = [u[0] for u in users] or ["root"]
+        user_dd = Gtk.DropDown.new_from_strings([f"{full}" if full == name else f"{full}  ({name})"
+                                                  for name, full in users] or ["root"])
+        last_user = state.get("user")
+        if last_user in user_names:
+            user_dd.set_selected(user_names.index(last_user))
+        user_dd.set_visible(len(user_names) > 1)
+        card.append(user_dd)
+
+        pw_row = Gtk.Box(spacing=8)
+        pw = Gtk.PasswordEntry(hexpand=True, show_peek_icon=True)
+        pw.set_property("placeholder-text", "Пароль")
+        go = Gtk.Button(label="➜", css_classes=["go"], tooltip_text="Войти (Enter)")
+        pw_row.append(pw)
+        pw_row.append(go)
+        card.append(pw_row)
+
+        caps = Gtk.Label(label="⇪ Включён Caps Lock", css_classes=["caps"], visible=False)
+        card.append(caps)
+        msg = Gtk.Label(css_classes=["msg"], wrap=True, visible=False, max_width_chars=40)
+        card.append(msg)
+
+        sess_ids = [s[0] for s in sessions]
+        sess_dd = Gtk.DropDown.new_from_strings([s[1] for s in sessions] or ["нет сессий"])
+        sess_dd.set_tooltip_text("Сессия")
+        if state.get("session") in sess_ids:
+            sess_dd.set_selected(sess_ids.index(state["session"]))
+        sess_dd.set_visible(len(sessions) > 1)
+        card.append(sess_dd)
+        column.append(card)
+
+        # bottom row: layout hint · power buttons
+        bottom = Gtk.Box(spacing=12, margin_start=30, margin_end=30, margin_bottom=22, margin_top=8)
+        main_box.append(bottom)
+        bottom.append(Gtk.Label(label="Alt+Shift — сменить раскладку", css_classes=["cap"], hexpand=True,
+                                halign=Gtk.Align.START, valign=Gtk.Align.END, visible=t["show_hint"],
+                                opacity=1 if t["show_hint"] else 0))
+        power = Gtk.Box(spacing=12, css_classes=["power"], visible=t["show_power"])
+        bottom.append(power)
+
+        def update_hello(*_):
+            i = user_dd.get_selected()
+            name = users[i][1] if users and 0 <= i < len(users) else ""
+            text = t["greeting"].replace("{name}", name) if name else "Добро пожаловать"
+            hello.set_label(text)
+            hello.set_visible(bool(text.strip()))
+
+        user_dd.connect("notify::selected", lambda *_: (update_hello(), pw.grab_focus()))
+        update_hello()
+
+        def power_btn(glyph, cap, args):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            btn = Gtk.Button(label=glyph, tooltip_text=cap)
+
+            def press(*_):
+                if DEMO:
+                    print("demo:", args)
+                else:
+                    GLib.spawn_async(args, flags=GLib.SpawnFlags.SEARCH_PATH)
+
+            btn.connect("clicked", press)
+            box.append(btn)
+            box.append(Gtk.Label(label=cap, css_classes=["cap"]))
+            power.append(box)
+
+        power_btn("☾", "Сон", ["systemctl", "suspend"])
+        power_btn("↻", "Перезагрузка", ["systemctl", "reboot"])
+        power_btn("⏻", "Выключение", ["systemctl", "poweroff"])
+
+        busy = {"on": False}
+
+        def show_msg(text, info=False):
+            msg.set_label(text)
+            msg.set_visible(bool(text))
+            if info:
+                msg.add_css_class("info")
+            else:
+                msg.remove_css_class("info")
+
+        def shake():
+            card.remove_css_class("shake")
+            GLib.idle_add(lambda: card.add_css_class("shake") and False)
+            GLib.timeout_add(450, lambda: card.remove_css_class("shake") and False)
+
+        def set_busy(on):
+            busy["on"] = on
+            for w in (pw, go, user_dd, sess_dd):
+                w.set_sensitive(not on)
+            go.set_label("…" if on else "➜")
+
+        def finished(ok, text, uname, sid):
+            if ok:
+                if not DEMO:
+                    save_state(uname, sid)
+                result["ok"] = True
+                show_msg("Вход…", info=True)
+                GLib.timeout_add(150, lambda: a.quit() or False)
+                return False
+            set_busy(False)
+            pw.set_text("")
+            show_msg(text)
+            shake()
+            pw.grab_focus()
+            return False
+
+        def submit(*_):
+            if busy["on"]:
+                return
+            if not sessions:
+                show_msg("Не найдено ни одной сессии (niri не установлен?)")
+                return
+            i = user_dd.get_selected()
+            uname = user_names[i] if 0 <= i < len(user_names) else user_names[0]
+            sid, _title, cmd, env = sessions[max(0, min(sess_dd.get_selected(), len(sessions) - 1))]
+            password = pw.get_text()
+            set_busy(True)
+            show_msg("Проверяю…", info=True)
+
+            def worker():
+                ok, text = login(greetd, uname, password, cmd, env)
+                GLib.idle_add(finished, ok, text, uname, sid)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        pw.connect("activate", submit)
+        go.connect("clicked", submit)
+
+        seat = Gdk.Display.get_default().get_default_seat()
+        kb = seat.get_keyboard() if seat else None
+        if kb:
+            kb.connect("notify::caps-lock-state", lambda *_: caps.set_visible(kb.get_caps_lock_state()))
+            caps.set_visible(kb.get_caps_lock_state())
+
+        def on_key(_c, kv, _kc, _st):
+            if kv == Gdk.KEY_Escape:
+                if DEMO and not pw.get_text():
+                    a.quit()
+                pw.set_text("")
+                show_msg("")
+                return True
+            return False
+
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", on_key)
+        win.add_controller(keys)
+
+        if DEMO:
+            win.set_default_size(1280, 800)
+            win.set_title("Предпросмотр экрана входа — Esc закрыть")
+        else:
+            win.set_default_size(1280, 800)  # until the compositor makes it full screen
+            win.fullscreen()
+        win.present()
+        pw.grab_focus()
+
+    app.connect("activate", activate)
+    app.run([sys.argv[0]])
+    return 0 if (result["ok"] or DEMO) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

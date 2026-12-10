@@ -9,6 +9,7 @@
 #   ./install.sh --no-packages only copy configs
 #   ./install.sh --dry-run     show what would happen, change nothing
 #   ./install.sh --update      reapply configs while keeping display.kdl/user.kdl
+#   ./install.sh --login       own login screen (greetd) instead of SDDM / Plasma Login — no KDE needed
 
 set -euo pipefail
 # fd 9 is reserved for installer synchronization; background helpers must not inherit it.
@@ -26,6 +27,7 @@ SKIN=""
 DO_PKGS=1
 DRY=0
 UPDATE=0
+LOGIN=0
 STATE_DIR="$CFG/furry-niri"
 for a in "$@"; do
   case "$a" in
@@ -35,7 +37,8 @@ for a in "$@"; do
     --no-packages) DO_PKGS=0 ;;
     --dry-run) DRY=1 ;;
     --update) UPDATE=1 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    --login) LOGIN=1 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "unknown option: $a"; exit 1 ;;
   esac
 done
@@ -120,17 +123,102 @@ PKGS=(
   imagemagick yt-dlp ffmpeg python-gobject python-cairo gtk4 gtk4-layer-shell libadwaita libnotify
   zenity hyprpicker mpvpaper wf-recorder slurp grim cliphist brightnessctl playerctl
 )
+# ✝ the base of the system itself: on a bare CachyOS / Arch (no desktop installed) nothing of this is there,
+# on a system that had KDE Plasma it came with Plasma — Vendetta OS must not depend on that.
+BASE_PKGS=(
+  # sound
+  pipewire pipewire-pulse pipewire-alsa wireplumber sof-firmware alsa-utils
+  # network, bluetooth, battery / power modes, permissions
+  networkmanager bluez bluez-utils upower polkit
+  # passwords (browsers, Telegram, git…) unlocked by the login password
+  gnome-keyring libsecret seahorse
+  # graphics
+  mesa vulkan-icd-loader pciutils
+  # desktop basics: home folders, opening files, USB drives / trash / phones in Nautilus, settings storage
+  xdg-user-dirs xdg-utils xdg-desktop-portal gvfs gvfs-mtp udisks2 dconf gsettings-desktop-schemas
+  qt5-wayland qt6-wayland adwaita-icon-theme adwaita-cursors
+  # fonts: Hub, bar and menus are emoji, text in every language
+  noto-fonts noto-fonts-emoji ttf-dejavu
+  # everyday apps that a desktop usually brings: video, pictures, archives, text
+  mpv loupe file-roller gnome-text-editor
+)
+# power modes: power-profiles-daemon, unless the system already uses TLP / auto-cpufreq
+if ! pacman -Q tlp >/dev/null 2>&1 && ! pacman -Q auto-cpufreq >/dev/null 2>&1; then BASE_PKGS+=(power-profiles-daemon); fi
+
+# graphics card → its Vulkan / video decoding driver (NVIDIA: CachyOS's chwd or nvidia-open — see below)
+gpu_pkgs() {
+  local l
+  l="$(lspci -nn 2>/dev/null | grep -Ei 'vga|3d|display' || true)"
+  [[ "$l" =~ [Aa][Mm][Dd]|ATI|Radeon ]] && echo vulkan-radeon
+  [[ "$l" =~ Intel ]] && printf '%s\n' vulkan-intel intel-media-driver
+  return 0
+}
+
+# not in the repos (plain Arch: mpvpaper, …) → AUR: paru / yay, or makepkg itself (no AUR helper needed)
+aur_install() {
+  local p="$1" d
+  if command -v paru >/dev/null; then paru -S --needed --noconfirm "$p" && return 0; fi
+  if command -v yay >/dev/null; then yay -S --needed --noconfirm "$p" && return 0; fi
+  sudo pacman -S --needed --noconfirm base-devel git >/dev/null || return 1
+  d="$(mktemp -d)"
+  if git clone -q --depth 1 "https://aur.archlinux.org/$p.git" "$d/$p" && [[ -f "$d/$p/PKGBUILD" ]]; then
+    (cd "$d/$p" && makepkg -si --needed --noconfirm) && { rm -rf "$d"; return 0; }
+  fi
+  rm -rf "$d"
+  return 1
+}
+
 if ((DO_PKGS)); then
-  mapfile -t MISSING < <(pacman -T "${PKGS[@]}" || true)
+  command -v lspci >/dev/null || run sudo pacman -S --needed --noconfirm pciutils || true
+  mapfile -t GPU < <(gpu_pkgs)
+  mapfile -t MISSING < <(pacman -T "${PKGS[@]}" "${BASE_PKGS[@]}" "${GPU[@]}" || true)
   if ((${#MISSING[@]})); then
     log "Ставлю пакеты: ${MISSING[*]} (pacman спросит пароль)…"
     # a package problem (no password, cancelled, not in repos) must never stop the update: wallpapers & configs still go on
     if ! run sudo pacman -S --needed --noconfirm "${MISSING[@]}"; then
-      for p in "${MISSING[@]}"; do run sudo pacman -S --needed --noconfirm "$p" || warn "Не удалось поставить $p — пропускаю"; done
+      for p in "${MISSING[@]}"; do
+        run sudo pacman -S --needed --noconfirm "$p" && continue
+        if ((!DRY)) && [[ -t 0 ]]; then
+          log "$p нет в репозиториях — собираю из AUR…"
+          aur_install "$p" && continue
+        fi
+        warn "Не удалось поставить $p — пропускаю"
+      done
     fi
   fi
+  # 🖥 every driver: graphics (+ 32-bit Vulkan for games; CachyOS → chwd), sound, Wi-Fi, Bluetooth, firmware, microcode
+  if ((!DRY)) && [[ -t 0 || -t 1 ]]; then   # also with  curl … | bash  (sudo asks on the terminal itself)
+    if bash "$SRC/bin/vendetta-drivers" check-all; then
+      ok "Все драйверы на месте"
+    else
+      log "Ставлю драйверы (видеокарта, звук, Wi-Fi, Bluetooth, прошивки)…"
+      bash "$SRC/bin/vendetta-drivers" all || warn "Драйверы: повтори потом в ✝ Hub → 🎮 Игры и драйверы"
+    fi
+  fi
+  # removing KDE Plasma later (pacman -Rns) must not take sound / network / drivers with it
+  if ((!DRY)); then
+    mapfile -t KEEP_PKGS < <(pacman -Qq "${PKGS[@]}" "${BASE_PKGS[@]}" "${GPU[@]}" 2>/dev/null || true)
+    ((${#KEEP_PKGS[@]})) && sudo pacman -D --asexplicit "${KEEP_PKGS[@]}" >/dev/null 2>&1 || true
+  fi
+  # services the desktop needs (start with the next boot; already running ones are left alone)
+  for svc in NetworkManager bluetooth power-profiles-daemon; do
+    systemctl cat "$svc.service" >/dev/null 2>&1 || continue
+    systemctl is-enabled "$svc.service" >/dev/null 2>&1 && continue
+    if [[ "$svc" == NetworkManager ]]; then
+      # one network manager only (✝ Wi-Fi menu works through NetworkManager)
+      for other in systemd-networkd iwd dhcpcd; do
+        if systemctl is-enabled "$other.service" >/dev/null 2>&1; then
+          run sudo systemctl disable "$other.service" || true
+          log "Сетью после перезагрузки управляет NetworkManager (вместо $other)"
+        fi
+      done
+    fi
+    run sudo systemctl enable "$svc.service" && ok "Включено: $svc"
+  done
   ok "Пакеты: готово"
 fi
+# ~/Pictures, ~/Music, ~/Downloads… (a bare system has no home folders yet)
+if ((!DRY)) && command -v xdg-user-dirs-update >/dev/null; then xdg-user-dirs-update >/dev/null 2>&1 || true; fi
 # niri / Noctalia at least as new as the rice owner's: older ones don't know the newer effects and settings
 # (niri even ignores the whole config then). Full system upgrade = the safe way on Arch (no partial upgrades).
 if ((!DRY)) && [[ -t 0 ]] && [[ -f "$SRC/state/current.env" ]]; then
@@ -156,8 +244,7 @@ if ((!DRY)) && [[ -t 0 ]] && ! command -v mpvpaper >/dev/null; then
   log "Ставлю mpvpaper для живых обоев (нужен пароль)…"
   # CachyOS has it in its repo; on plain Arch / EndeavourOS it's in the AUR
   sudo pacman -S --needed --noconfirm mpvpaper \
-    || { command -v paru >/dev/null && paru -S --needed --noconfirm mpvpaper; } \
-    || { command -v yay >/dev/null && yay -S --needed --noconfirm mpvpaper; } \
+    || aur_install mpvpaper \
     || warn "mpvpaper не поставился — живые обои не будут работать. Вручную: sudo pacman -S --needed --noconfirm mpvpaper (или paru -S mpvpaper)"
 fi
 
@@ -183,7 +270,7 @@ fi
 hack_progress "Внедряю конфиги"
 run mkdir -p "$CFG" "$BIN" "$APPS" "$WALL_DIR"
 # personal files survive updates: monitor setup, own binds
-KEEP=(niri/cfg/display.kdl niri/cfg/user.kdl niri/cfg/keyboard.kdl)
+KEEP=(niri/cfg/display.kdl niri/cfg/user.kdl niri/cfg/keyboard.kdl niri/cfg/mouse.kdl)
 KEEP_TMP="$(mktemp -d)"
 # your weather city / °C°F live in noctalia/config.toml: carry them over too
 OLD_PLACE="$(awk '/^\[/{p=($0=="[location]"||$0=="[weather]")} p' "$CFG/noctalia/config.toml" 2>/dev/null || true)"
@@ -375,6 +462,45 @@ if ((!DRY)); then
   if bash "$BIN/noctalia-fastfetch-sync" >/dev/null 2>&1; then ok "Картинка для fastfetch готова"; fi
 fi
 
+# 🖱 mouse, touchpad & cursor (your settings from ✝ Hub → ⚙ are kept; first time: the defaults)
+if ((!DRY)); then
+  python3 "$BIN/vendetta-mouse" apply >/dev/null 2>&1 && ok "Мышь и курсор настроены" || warn "Курсор: открой ✝ Hub → ⚙ Настройки системы"
+fi
+
+# ── ✝ login screen without KDE (greetd + vendetta-greeter) ─────
+# vendetta-login (in ~/.local/bin) finds the greeter files through this
+if ((!DRY)); then mkdir -p "$STATE_DIR"; echo "$SRC" > "$STATE_DIR/src"; fi
+DM_NOW="$(basename "$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || echo none)" .service)"
+if ((!DRY)); then
+  if ((LOGIN)); then
+    "$BIN/vendetta-login" install || warn "Экран входа не поставился. Повтори: vendetta-login install"
+  elif [[ -f /etc/vendetta-greeter/niri.kdl ]]; then
+    # already ours: new wallpaper / colors / code on the login screen too
+    if sudo -n true 2>/dev/null || [[ -t 0 ]]; then
+      "$BIN/vendetta-login" update >/dev/null || warn "Экран входа не обновился: vendetta-login update"
+    else
+      warn "Обнови экран входа: vendetta-login update"
+    fi
+  elif ((!UPDATE)) && [[ "$DM_NOW" == sddm || "$DM_NOW" == plasmalogin* || "$DM_NOW" == plasma-login* ]] && [[ -t 0 || -e /dev/tty ]]; then
+    printf '\n%sСейчас экран входа — %s (часть KDE Plasma). Без Plasma после «Завершить сеанс» будет чёрный экран.%s\n' "$W" "$DM_NOW" "$N"
+    read -rp "$(printf '%sПоставить экран входа Vendetta вместо него? [y/N] %s' "$G" "$N")" ans </dev/tty || ans=n
+    if [[ "$ans" == [yYдД]* ]]; then
+      "$BIN/vendetta-login" install || warn "Экран входа не поставился. Повтори: vendetta-login install"
+    else
+      log "Можно позже: vendetta-login install"
+    fi
+  elif ((!UPDATE)) && [[ "$DM_NOW" == none || "$DM_NOW" == display-manager ]] && [[ -t 0 || -e /dev/tty ]]; then
+    # bare system: no login screen at all yet (you log in on the console)
+    printf '\n%sЭкрана входа нет — сейчас вход только через консоль.%s\n' "$W" "$N"
+    read -rp "$(printf '%sПоставить экран входа Vendetta? [Y/n] %s' "$G" "$N")" ans </dev/tty || ans=y
+    if [[ -z "$ans" || "$ans" == [yYдД]* ]]; then
+      "$BIN/vendetta-login" install || warn "Экран входа не поставился. Повтори: vendetta-login install"
+    else
+      log "Войти в Niri из консоли: niri-session   (экран входа позже: vendetta-login install)"
+    fi
+  fi
+fi
+
 # ── validate / reload ──────────────────────────────────────
 if ((!DRY)) && command -v niri >/dev/null; then
   if niri validate -c "$CFG/niri/config.kdl" >/dev/null 2>&1; then
@@ -435,6 +561,7 @@ cat <<EOF
 ${R}      ✚ ━━━━━━━━━━━━━━━━━━━━  ACCESS GRANTED  ━━━━━━━━━━━━━━━━━━━━ ✚${N}
 
 ${W}Дальше:${N} выйди из сессии → на экране входа выбери ${G}Niri${N} → войди.
+Свой экран входа без KDE Plasma: ${G}vendetta-login install${N}  (вернуть старый: ${g}vendetta-login remove${N})
 Монитор (частота/разрешение): ${g}~/.config/niri/cfg/display.kdl${N}  (смотри ${g}niri msg outputs${N})
 
 ${W}Главные клавиши${N} (Mod = Win):

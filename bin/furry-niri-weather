@@ -148,8 +148,6 @@ def ask_city():
     cur = get_key("location", "address")
     out = run("zenity", "--entry", "--title=Погода", "--text=Твой город (любой язык, лучше по-английски):",
               f"--entry-text={cur}")
-    if not out:
-        out = run("kdialog", "--title", "Погода", "--inputbox", "Твой город:", cur)
     return out
 
 

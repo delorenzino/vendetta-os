@@ -4,7 +4,7 @@
 spawn-sh-at-startup "~/.local/bin/furry-niri-intro login"
 
 // Noctalia (bar, wallpaper) waits until the intro covers the screen (max 3 s), so the desktop never flashes first
-spawn-sh-at-startup "[ -e ~/.config/furry-niri/intro-off ] || for i in $(seq 30); do niri msg layers | grep -q vendetta-intro && break; sleep 0.1; done; exec noctalia"
+spawn-sh-at-startup "[ -e ~/.config/furry-niri/intro-off ] || for i in $(seq 30); do niri msg layers | grep -q vendetta-intro && break; sleep 0.1; done; exec env -u LC_ALL LC_TIME=en_US.UTF-8 noctalia"
 
 // 🎞 live (video) wallpaper, if one was chosen
 
@@ -15,3 +15,9 @@ spawn-sh-at-startup "~/.local/bin/furry-niri-game watch"
 spawn-sh-at-startup "~/.local/bin/furry-niri-daily login"
 // ✝ Hub waits in the background, so ✝ / Mod+X open it instantly
 spawn-sh-at-startup "sleep 6; exec ~/.local/bin/furry-niri-hub daemon"
+
+// 🔐 login screen: same wallpaper / color as the desktop (if "as on the desktop" is chosen in ✝ Hub → 🔐)
+spawn-sh-at-startup "sleep 15; [ -w /var/lib/vendetta-greeter/theme ] && exec ~/.local/bin/vendetta-login-settings --sync"
+
+// 🖥 first login on a fresh system: no graphics driver yet → a terminal opens and installs it (once)
+spawn-sh-at-startup "sleep 8; exec ~/.local/bin/vendetta-drivers firstboot"

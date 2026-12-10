@@ -10,11 +10,11 @@ binds {
     // ─── Applications (AngelOS binds) ───
     Mod+T                               repeat=false hotkey-overlay-title="Терминал (Kitty)" { spawn "kitty"; }
     Mod+B                               repeat=false hotkey-overlay-title="Браузер (Firefox)" { spawn "firefox"; }
-    Mod+E                               repeat=false hotkey-overlay-title="Файлы (Nautilus)" { spawn-sh "command -v nautilus >/dev/null && exec nautilus --new-window || exec dolphin"; }
+    Mod+E                               repeat=false hotkey-overlay-title="Файлы (Nautilus)" { spawn-sh "command -v nautilus >/dev/null && exec nautilus --new-window || exec xdg-open \"$HOME\""; }
 
-    Mod+D                               repeat=false hotkey-overlay-title="Загрузчик видео (FFmpeg/yt-dlp)" { spawn-sh "~/.local/bin/ffmpeg-downloader"; }
+    Mod+D                               repeat=false hotkey-overlay-title="Загрузчик видео" { spawn-sh "~/.local/bin/ffmpeg-downloader"; }
     Mod+Shift+T                         repeat=false hotkey-overlay-title="Терминал с fastfetch" { spawn-sh "kitty -e sh -c 'fastfetch; exec \"${SHELL:-/bin/bash}\"'"; }
-    Mod+Shift+V                         repeat=false hotkey-overlay-title="Скопировать последний скриншот картинкой" { spawn-sh "~/.local/bin/copy-image"; }
+    Mod+Shift+V                         repeat=false hotkey-overlay-title="Копировать скриншот" { spawn-sh "~/.local/bin/copy-image"; }
 
     // ─── Noctalia Panels & Session (AngelOS binds) ───
     Mod+Space                           repeat=false allow-inhibiting=false hotkey-overlay-title="Запуск программ (Noctalia)" { spawn-sh "noctalia msg panel-toggle launcher"; }
@@ -27,17 +27,17 @@ binds {
     Mod+Shift+Q                         repeat=false hotkey-overlay-title="Меню питания / выход" { spawn-sh "noctalia msg panel-toggle session"; }
     Ctrl+Alt+Delete                     repeat=false hotkey-overlay-title="Меню питания / выход" { spawn-sh "noctalia msg panel-toggle session"; }
     Ctrl+Shift+Escape                   repeat=false hotkey-overlay-title="Диспетчер задач (btop)" { spawn "kitty" "--class" "btop-float" "-e" "btop"; }
-    Mod+Ctrl+P                          repeat=false hotkey-overlay-title="🎨 Цвет системы (любой / пипетка с обоев)" { spawn-sh "~/.local/bin/furry-niri-color"; }
-    Mod+Ctrl+N                          repeat=false hotkey-overlay-title="Стиль: ☢ Nuclear Red / цвета из обоев" { spawn-sh "~/.local/bin/furry-niri-skin toggle"; }
-    Mod+Ctrl+I                          repeat=false hotkey-overlay-title="🌐 Языки: переключить / добавить / убрать" { spawn-sh "~/.local/bin/furry-niri-lang"; }
-    Mod+Ctrl+B                          repeat=false hotkey-overlay-title="🧩 Виджеты (панель + рабочий стол)" { spawn-sh "~/.local/bin/furry-niri-widgets"; }
-    Mod+Ctrl+D                          repeat=false hotkey-overlay-title="✝ Виджеты рабочего стола: сколько и какие (0/2/4/5/6/8/10/11)" { spawn-sh "~/.local/bin/furry-niri-widgets desktop"; }
-    Mod+Ctrl+E                          repeat=false hotkey-overlay-title="🖐 Виджеты на рабочем столе: положение, размер и стиль" { spawn-sh "~/.local/bin/furry-niri-widgets edit"; }
-    Mod+X                               repeat=false hotkey-overlay-title="✝ Vendetta Hub — всё управление в одном окне" { spawn-sh "~/.local/bin/furry-niri-hub"; }
-    Mod+Shift+X                         repeat=false hotkey-overlay-title="🎭 Режим: Обычный → Кино → Ночь → Фокус" { spawn-sh "~/.local/bin/furry-niri-mode"; }
-    Mod+G                               repeat=false hotkey-overlay-title="🎮 Игровой режим вкл/выкл (без анимаций, размытия, виджетов, видео)" { spawn-sh "~/.local/bin/furry-niri-game"; }
-    Mod+Ctrl+A                          repeat=false hotkey-overlay-title="✨ Студия обоев и эффектов" { spawn-sh "~/.local/bin/furry-niri-wallfx"; }
-    Mod+Ctrl+O                          repeat=false hotkey-overlay-title="☁ Погода: свой город, °C/°F" { spawn-sh "~/.local/bin/furry-niri-weather"; }
+    Mod+Ctrl+P                          repeat=false hotkey-overlay-title="🎨 Цвет и пипетка" { spawn-sh "~/.local/bin/furry-niri-color"; }
+    Mod+Ctrl+N                          repeat=false hotkey-overlay-title="Стиль и цвета темы" { spawn-sh "~/.local/bin/furry-niri-skin toggle"; }
+    Mod+Ctrl+I                          repeat=false hotkey-overlay-title="🌐 Настройки языков" { spawn-sh "~/.local/bin/furry-niri-lang"; }
+    Mod+Ctrl+B                          repeat=false hotkey-overlay-title="🧩 Настройки виджетов" { spawn-sh "~/.local/bin/furry-niri-widgets"; }
+    Mod+Ctrl+D                          repeat=false hotkey-overlay-title="✝ Виджеты рабочего стола" { spawn-sh "~/.local/bin/furry-niri-widgets desktop"; }
+    Mod+Ctrl+E                          repeat=false hotkey-overlay-title="🖐 Размещение виджетов" { spawn-sh "~/.local/bin/furry-niri-widgets edit"; }
+    Mod+X                               repeat=false hotkey-overlay-title="✝ Vendetta Hub" { spawn-sh "~/.local/bin/furry-niri-hub"; }
+    Mod+Shift+X                         repeat=false hotkey-overlay-title="🎭 Режим системы" { spawn-sh "~/.local/bin/furry-niri-mode"; }
+    Mod+G                               repeat=false hotkey-overlay-title="🎮 Игровой режим" { spawn-sh "~/.local/bin/furry-niri-game"; }
+    Mod+Ctrl+A                          repeat=false hotkey-overlay-title="✨ Обои и эффекты" { spawn-sh "~/.local/bin/furry-niri-wallfx"; }
+    Mod+Ctrl+O                          repeat=false hotkey-overlay-title="☁ Настройки погоды" { spawn-sh "~/.local/bin/furry-niri-weather"; }
     Mod+Alt+I                           repeat=false hotkey-overlay-title="📶 Wi-Fi: выбор и подключение сети" { spawn-sh "~/.local/bin/furry-niri-wifi"; }
     Mod+Alt+T                           repeat=false hotkey-overlay-title="Светлая / тёмная тема" { spawn-sh "noctalia msg theme-mode-toggle"; }
 
@@ -62,7 +62,7 @@ binds {
 
     // ─── Window Close, Focus & Movement ───
     Mod+Q                               hotkey-overlay-title="Закрыть окно" { close-window; }
-    Alt+F4                              hotkey-overlay-title="Закрыть окно" { close-window; }
+
 
     Mod+Left                            { focus-column-left; }
     Mod+H                               { focus-column-left; }
@@ -157,6 +157,7 @@ binds {
     Mod+Tab                             repeat=false hotkey-overlay-title="Обзор окон и столов" { toggle-overview; }
 
     // ─── Modes ───
+    Mod+MouseForward                    hotkey-overlay-title="Плавающее окно вкл/выкл" { toggle-window-floating; }
     Mod+Shift+Space                     hotkey-overlay-title="Плавающее окно вкл/выкл" { toggle-window-floating; }
     Mod+Alt+V                           hotkey-overlay-title="Фокус: плавающие / тайлинг" { switch-focus-between-floating-and-tiling; }
     Mod+F                               hotkey-overlay-title="На весь экран" { fullscreen-window; }
@@ -173,6 +174,7 @@ binds {
     Ctrl+Shift+2                        repeat=false hotkey-overlay-title="Скриншот экрана" { spawn-sh "noctalia msg screenshot-fullscreen"; }
     Ctrl+Shift+3                        repeat=false hotkey-overlay-title="Скриншот окна" { spawn-sh "noctalia msg screenshot-window"; }
     Mod+Shift+R                         repeat=false hotkey-overlay-title="Запись области экрана (вкл/выкл)" { spawn-sh "~/.local/bin/furry-record-region"; }
+    Mod+Ctrl+Alt+R                      repeat=false allow-inhibiting=false hotkey-overlay-title="Запись всего экрана (вкл/выкл)" { spawn-sh "~/.local/bin/furry-record-screen"; }
     Mod+Shift+C                         repeat=false hotkey-overlay-title="Пипетка цвета" { spawn-sh "color=$(hyprpicker -a); [ -n \"$color\" ] && noctalia msg notification-show 'Цвет скопирован' \"$color\""; }
 
     // ─── Emergency & Display Power ───

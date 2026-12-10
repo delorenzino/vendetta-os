@@ -1,0 +1,1111 @@
+#!/usr/bin/env python3
+"""✝ Vendetta OS — 🔐 login screen look (✝ Hub → 🔐 Экран входа).
+
+  vendetta-login-settings          the settings window (live preview, presets, background, colors, clock…)
+  vendetta-login-settings --sync   quiet: "as on the desktop" background + "from the wallpaper" accent follow
+                                   the system (run by the wallpaper hook and at login; no password needed)
+
+Everything is kept in /var/lib/vendetta-greeter/theme (owned by you, readable by the login screen):
+theme.json + the background picture / video, its still frame and your logo.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+HOME = os.path.expanduser("~")
+CFG = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+CACHE = os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache")
+RT = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+BIN = os.path.dirname(os.path.realpath(__file__))
+ST = os.path.join(CFG, "furry-niri")
+THEME_DIR = "/var/lib/vendetta-greeter/theme"
+THEME = os.path.join(THEME_DIR, "theme.json")
+ETC = "/etc/vendetta-greeter"
+META = os.path.join(CACHE, "noctalia-fastfetch-meta.env")
+WALLS = os.path.join(HOME, "Pictures", "Wallpapers", "Furry")
+LIVE = os.path.join(HOME, "Pictures", "Wallpapers", "Live")
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
+VIDEO_EXT = (".mp4", ".webm", ".mkv", ".mov", ".gif", ".avi")
+PREVIEW_DIR = os.path.join(RT, "vendetta-greeter-preview")
+
+DEFAULTS = {
+    "bg_mode": "system", "bg": "", "poster": "", "color1": "#14060b", "color2": "#3a0716", "angle": 160,
+    "dim": 35, "blur": 0, "accent_mode": "system", "accent": "#ff2442", "glow": True, "card_opacity": 72,
+    "radius": 22, "position": "center", "logo": "crest", "logo_file": "", "title": "† VENDETTA OS †",
+    "greeting": "С возвращением, {name}", "show_clock": True, "clock_24h": True, "clock_size": 88,
+    "show_date": True, "show_power": True, "show_hint": True,
+}
+STYLE_KEYS = [k for k in DEFAULTS if k not in ("bg_mode", "bg", "poster", "color1", "color2", "angle", "logo_file")]
+
+PRESETS = [
+    ("✝ Vendetta", dict(accent_mode="system", glow=True, card_opacity=72, radius=22, position="center", dim=35,
+                        blur=0, logo="crest", title="† VENDETTA OS †", greeting="С возвращением, {name}",
+                        clock_size=88, show_clock=True, show_date=True)),
+    ("💻 Hacker", dict(accent_mode="custom", accent="#00ff66", glow=True, card_opacity=85, radius=4, position="left",
+                      dim=55, blur=0, logo="crest", title="root@vendetta:~#", greeting="доступ: {name}",
+                      clock_size=72)),
+    ("☢ Nuclear", dict(accent_mode="custom", accent="#ff3b1f", glow=True, card_opacity=78, radius=14,
+                      position="center", dim=45, blur=0, title="☢ VENDETTA OS ☢", clock_size=96)),
+    ("🧊 Стекло", dict(glow=False, card_opacity=28, radius=28, blur=45, dim=25, position="center", clock_size=110)),
+    ("◻ Минимал", dict(glow=False, logo="none", title="", greeting="{name}", card_opacity=40, radius=30, dim=20,
+                       blur=0, clock_size=130, show_hint=False, position="center")),
+]
+SWATCHES = ["#ff2442", "#ff3b1f", "#ff8a00", "#ffd000", "#00ff66", "#00e5ff", "#3d7bff", "#b44dff", "#ff4fd8",
+            "#ffffff"]
+
+
+# ── files ────────────────────────────────────────────────────────────────────
+def read_env(path):
+    out = {}
+    try:
+        for line in open(path, encoding="utf-8"):
+            if "=" in line:
+                k, v = line.strip().split("=", 1)
+                out[k.strip()] = v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+def hexok(v, fb):
+    v = (v or "").strip().lstrip("#")
+    return "#" + v.lower() if re.fullmatch(r"[0-9a-fA-F]{6}", v) else fb
+
+
+def is_video(p):
+    return (p or "").lower().endswith(VIDEO_EXT)
+
+
+def writable():
+    return os.path.isdir(THEME_DIR) and os.access(THEME_DIR, os.W_OK)
+
+
+def installed():
+    return os.path.isfile(os.path.join(ETC, "niri.kdl"))
+
+
+def load():
+    t = dict(DEFAULTS)
+    try:
+        raw = json.load(open(THEME, encoding="utf-8"))
+        if isinstance(raw, dict):
+            for k in DEFAULTS:
+                if k in raw:
+                    t[k] = raw[k]
+            t["_src"] = raw.get("_src", "")
+    except (OSError, ValueError):
+        pass
+    for k in ("bg", "poster", "logo_file"):  # stored as names inside the theme folder
+        if t[k] and not os.path.isabs(t[k]):
+            p = os.path.join(THEME_DIR, os.path.basename(t[k]))
+            t[k] = p if os.path.isfile(p) else ""
+    return t
+
+
+def system_accent():
+    return hexok(read_env(META).get("PRIMARY_HEX"), "#ff2442")
+
+
+def poster_for(video):
+    stem = os.path.splitext(os.path.basename(video))[0]
+    for d in (os.path.dirname(video), WALLS):
+        for ext in IMAGE_EXT:
+            p = os.path.join(d, stem + ext)
+            if os.path.isfile(p):
+                return p
+    return ""
+
+
+def make_poster(video, out_dir):
+    """A still frame of the video (shown while it starts, or if it can't play)."""
+    p = poster_for(video)
+    if p:
+        return p
+    os.makedirs(out_dir, exist_ok=True)
+    out = os.path.join(out_dir, "frame-" + re.sub(r"[^\w.-]+", "-", os.path.basename(video)) + ".png")
+    if os.path.isfile(out):
+        return out
+    for at in ("1", "0"):
+        try:
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", at, "-i", video, "-frames:v", "1",
+                            "-vf", "scale='min(2560,iw)':-2", out], timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        if os.path.isfile(out) and os.path.getsize(out):
+            return out
+    return ""
+
+
+def system_background():
+    """(file, poster) of what is on the desktop right now: the live video if one plays, else the wallpaper."""
+    try:
+        live = open(os.path.join(ST, "live")).read().strip()
+    except OSError:
+        live = ""
+    if live and os.path.isfile(live) and is_video(live):
+        return live, make_poster(live, PREVIEW_DIR)
+    wall = read_env(META).get("WALL_IMAGE", "")
+    if not os.path.isfile(wall):
+        try:
+            wall = open(os.path.join(ST, "last-wallpaper")).read().strip()
+        except OSError:
+            wall = ""
+    if not os.path.isfile(wall):
+        try:
+            wall = subprocess.run(["noctalia", "msg", "wallpaper-get"], capture_output=True, text=True,
+                                  timeout=3).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            wall = ""
+    return (wall, "") if os.path.isfile(wall) else ("", "")
+
+
+def copy_in(src, stem):
+    """Copy a file into the theme folder as <stem>.<ext> (readable by the login screen). Returns the new path."""
+    if not src:
+        return ""
+    if os.path.dirname(os.path.abspath(src)) == THEME_DIR:
+        return src
+    ext = os.path.splitext(src)[1].lower() or ".png"
+    dst = os.path.join(THEME_DIR, stem + ext)
+    tmp = dst + ".part"
+    shutil.copyfile(src, tmp)
+    os.chmod(tmp, 0o644)
+    for f in os.listdir(THEME_DIR):  # the old one (maybe another extension)
+        if os.path.splitext(f)[0] == stem and os.path.join(THEME_DIR, f) != dst:
+            try:
+                os.remove(os.path.join(THEME_DIR, f))
+            except OSError:
+                pass
+    os.replace(tmp, dst)
+    return dst
+
+
+def signature(p):
+    try:
+        s = os.stat(p)
+        return f"{p}|{int(s.st_mtime)}|{s.st_size}"
+    except OSError:
+        return ""
+
+
+def save(t):
+    """Write the theme: files are copied into the theme folder, theme.json keeps only their names."""
+    t = dict(t)
+    if t["bg_mode"] == "system":
+        src, poster = system_background()
+        sig = signature(src)
+        if sig and (sig != t.get("_src") or not t.get("bg") or os.path.dirname(t["bg"]) != THEME_DIR):
+            t["bg"] = copy_in(src, "bg")
+            t["poster"] = copy_in(poster, "poster") if poster else ""
+            t["_src"] = sig
+    elif t["bg_mode"] in ("image", "video"):
+        if t["bg"] and os.path.dirname(t["bg"]) != THEME_DIR:
+            t["bg"] = copy_in(t["bg"], "bg")
+            t["_src"] = ""
+        if t["bg_mode"] == "video":
+            if t["poster"] and os.path.dirname(t["poster"]) != THEME_DIR:
+                t["poster"] = copy_in(t["poster"], "poster")
+        else:
+            t["poster"] = ""
+    if t["logo"] == "custom" and t["logo_file"] and os.path.dirname(t["logo_file"]) != THEME_DIR:
+        t["logo_file"] = copy_in(t["logo_file"], "logo")
+    if t["accent_mode"] == "system":
+        t["accent"] = system_accent()
+    out = {k: t.get(k, DEFAULTS[k]) for k in DEFAULTS}
+    for k in ("bg", "poster", "logo_file"):
+        out[k] = os.path.basename(t[k]) if t.get(k) else ""
+    out["_src"] = t.get("_src", "")
+    tmp = THEME + ".part"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, THEME)
+    # files nothing points to any more
+    keep = {os.path.basename(THEME)} | {out[k] for k in ("bg", "poster", "logo_file") if out[k]}
+    for f in os.listdir(THEME_DIR):
+        if f not in keep and not f.endswith(".part"):
+            try:
+                os.remove(os.path.join(THEME_DIR, f))
+            except OSError:
+                pass
+    return t
+
+
+def sync():
+    """The wallpaper changed (hook) / login: keep "as on the desktop" and "from the wallpaper" up to date."""
+    if not writable():
+        return 0
+    t = load()
+    if t["bg_mode"] != "system" and t["accent_mode"] != "system" and os.path.isfile(THEME):
+        return 0
+    try:
+        save(t)
+    except OSError as e:
+        print("vendetta-login-settings --sync:", e, file=sys.stderr)
+        return 1
+    return 0
+
+
+def greeter_cmd():
+    for p in ("/usr/local/bin/vendetta-greeter",):
+        if os.access(p, os.X_OK):
+            return [p]
+    try:
+        src = open(os.path.join(ST, "src")).read().strip()
+    except OSError:
+        src = os.path.join(BIN, "..")
+    p = os.path.join(src, "greeter", "vendetta-greeter")
+    return [sys.executable, p] if os.path.isfile(p) else None
+
+
+def login_tool():
+    """vendetta-login from the Vendetta OS folder (it needs greeter/ next to it), else the installed one."""
+    try:
+        src = open(os.path.join(ST, "src")).read().strip()
+        p = os.path.join(src, "bin", "vendetta-login")
+        if os.path.isfile(os.path.join(src, "greeter", "vendetta-greeter")) and os.path.isfile(p):
+            return p
+    except OSError:
+        pass
+    return os.path.join(BIN, "vendetta-login")
+
+
+def terminal(cmd):
+    """Run a command that needs the password (sudo) in a terminal window."""
+    script = f"bash {cmd}; echo; read -rp 'Готово. Enter — закрыть окно '"
+    for term in (["kitty", "--class", "vendetta-login", "-e"], ["alacritty", "-e"], ["foot"], ["xterm", "-e"]):
+        if shutil.which(term[0]):
+            subprocess.Popen(term + ["bash", "-c", script], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+    return False
+
+
+# ── window ───────────────────────────────────────────────────────────────────
+def hub_css():
+    """Same colors as ✝ Hub (taken from the wallpaper)."""
+    try:
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader("vendetta_hub", os.path.join(BIN, "furry-niri-hub"))
+        spec = importlib.util.spec_from_loader("vendetta_hub", loader)
+        hub = importlib.util.module_from_spec(spec)
+        loader.exec_module(hub)
+        return hub.dynamic_css().decode("utf-8")
+    except Exception:
+        a = system_accent()
+        return (f"window {{ background: #0d0a0e; }} .title {{ color: {a}; font-size: 180%; font-weight: 900; }}"
+                f" .card {{ background: #18121a; border-radius: 16px; padding: 12px; border: 1px solid #3a2530; }}"
+                f" .mode {{ border-radius: 10px; padding: 6px 14px; }} .mode.on {{ background: {a}; color: #fff; }}"
+                " .sub { color: #bbb; } .foot { color: #888; }")
+
+
+EXTRA_CSS = """
+.title { font-size: 170%; letter-spacing: 6px; }
+.section { font-weight: 800; font-size: 108%; margin-top: 6px; color: rgba(255,255,255,0.88); }
+.thumbbtn { padding: 0; border-radius: 10px; border: 2px solid transparent; background: none; }
+.thumbbtn.on { border-color: @accent_hint; }
+.swatch { min-width: 26px; min-height: 26px; padding: 0; border-radius: 13px; border: 2px solid rgba(255,255,255,0.25); }
+.banner { padding: 10px 14px; border-radius: 12px; }
+stackswitcher button { padding: 6px 12px; }
+.small { font-size: 90%; }
+"""
+
+
+def gui():
+    import warnings
+    warnings.filterwarnings("ignore", category=DeprecationWarning)
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    gi.require_version("GdkPixbuf", "2.0")
+    gi.require_version("PangoCairo", "1.0")
+    gi.require_version("Pango", "1.0")
+    from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, PangoCairo
+
+    t = load()
+    if t["bg_mode"] == "system":
+        t["bg"], t["poster"] = system_background()
+    if t["accent_mode"] == "system":
+        t["accent"] = system_accent()
+    saved = json.dumps({k: t.get(k) for k in DEFAULTS}, sort_keys=True)
+    ui = {"dirty": False, "still": None, "still_key": None, "logo": None, "logo_key": None, "thumbs": {}}
+    crest_src = next((p for p in (os.path.join(ETC, "crest.png"),
+                                  os.path.join(CFG, "noctalia", "stickers", "vendetta-crest.png")) if os.path.isfile(p)), "")
+
+    app = Gtk.Application(application_id="io.vendettaos.LoginSettings")
+
+    def activate(a):
+        if a.get_windows():  # opened again from ✝ Hub: same window, fresh check
+            a.get_windows()[0].present()
+            return
+        acc = t["accent"]
+        css = Gtk.CssProvider()
+        css.load_from_string(f"@define-color accent_hint {acc};\n" + hub_css() + EXTRA_CSS)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        win = Gtk.ApplicationWindow(application=a, title="🔐 Экран входа — Vendetta OS")
+        try:
+            g = Gdk.Display.get_default().get_monitors().get_item(0).get_geometry()
+            win.set_default_size(min(1240, int(g.width * 0.94)), min(800, int(g.height * 0.9)))
+        except (AttributeError, TypeError):
+            win.set_default_size(1240, 800)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", lambda _c, kv, *_: (win.close(), True)[1] if kv == Gdk.KEY_Escape else False)
+        win.add_controller(keys)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(root, "set_margin_" + m)(18)
+        win.set_child(root)
+        head = Gtk.Box(spacing=12)
+        title = Gtk.Label(label="🔐 ЭКРАН ВХОДА", xalign=0, css_classes=["title"])
+        head.append(title)
+        head.append(Gtk.Label(label="как выглядит вход в систему · работает без KDE Plasma", xalign=0,
+                              css_classes=["sub"], valign=Gtk.Align.CENTER, hexpand=True))
+        root.append(head)
+
+        # not installed / old install: say so, offer the one command; the window notices by itself when it's done
+        ban = Gtk.Box(spacing=12, css_classes=["card", "banner"], visible=False)
+        ban_text = Gtk.Label(wrap=True, xalign=0, hexpand=True)
+        ban.append(ban_text)
+        bi = Gtk.Button(css_classes=["mode", "on"])
+        ban.append(bi)
+        root.append(ban)
+
+        def run_tool(*_):
+            what = "update" if installed() else "install"
+            if terminal(f"'{login_tool()}' {what}"):
+                status("В терминале введи пароль — окно само поймёт, когда всё готово")
+            else:
+                status("Нет терминала: запусти вручную  vendetta-login " + what)
+
+        bi.connect("clicked", run_tool)
+
+        def check_install():
+            ok_now = writable()
+            if ok_now:
+                if ban.get_visible():
+                    status("✔ Экран входа обновлён — теперь можно сохранять")
+                ban.set_visible(False)
+                save_btn.set_tooltip_text(None)
+            else:
+                ban.set_visible(True)
+                if installed():
+                    ban_text.set_label("⚠ Экран входа поставлен старой версией — нажми «Обновить» "
+                                       "(в терминале спросит пароль), чтобы сохранять настройки.")
+                    bi.set_label("🔄 Обновить")
+                else:
+                    ban_text.set_label("⚠ Экран входа Vendetta ещё не установлен (сейчас вход рисует KDE / SDDM). "
+                                       "Настраивать и смотреть предпросмотр можно уже сейчас.")
+                    bi.set_label("🔐 Установить")
+                save_btn.set_tooltip_text("Сначала установи / обнови экран входа (кнопка сверху)")
+            return True
+
+        body = Gtk.Box(spacing=18, vexpand=True)
+        root.append(body)
+
+        # ── left: live preview + presets ──
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        body.append(left)
+        pv_card = Gtk.Box(css_classes=["card"])
+        area = Gtk.DrawingArea(content_width=560, content_height=350)
+        pv_card.append(area)
+        left.append(pv_card)
+        left.append(Gtk.Label(label="Пресеты (меняют стиль, фон остаётся)", xalign=0, css_classes=["section"]))
+        pr = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=5, min_children_per_line=3,
+                         column_spacing=8, row_spacing=8)
+        for name, vals in PRESETS:
+            bt = Gtk.Button(label=name, css_classes=["mode"])
+            bt.connect("clicked", lambda _b, v=vals: apply_preset(v))
+            pr.append(bt)
+        left.append(pr)
+        full = Gtk.Button(label="👁  Посмотреть на весь экран", css_classes=["mode"])
+        left.append(full)
+        left.append(Gtk.Label(label="В предпросмотре любой пароль «подходит», «wrong» — неверный. Esc — закрыть.",
+                              xalign=0, wrap=True, css_classes=["foot"]))
+
+        # ── right: tabs ──
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, hexpand=True)
+        body.append(right)
+        stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
+        sw = Gtk.StackSwitcher(stack=stack)
+        right.append(sw)
+        right.append(stack)
+        widgets = {}  # key -> (setter) to refresh controls after a preset / reset
+
+        def page(name, title_):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=6, margin_end=10)
+            sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+            sc.set_child(box)
+            stack.add_titled(sc, name, title_)
+            return box
+
+        def row(box, text, w, sub=None):
+            r = Gtk.Box(spacing=12)
+            lb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER)
+            lb.append(Gtk.Label(label=text, xalign=0, css_classes=["name"]))
+            if sub:
+                lb.append(Gtk.Label(label=sub, xalign=0, wrap=True, css_classes=["sub", "small"]))
+            r.append(lb)
+            w.set_valign(Gtk.Align.CENTER)
+            r.append(w)
+            box.append(r)
+            return r
+
+        def changed(redraw=True):
+            ui["dirty"] = json.dumps({k: t.get(k) for k in DEFAULTS}, sort_keys=True) != saved
+            save_btn.set_label("💾  Сохранить" + (" •" if ui["dirty"] else ""))
+            if redraw:
+                area.queue_draw()
+            refresh_visibility()
+
+        def slider(box, key, text, lo, hi, sub=None, fmt="{:.0f}"):
+            sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, 1)
+            sc.set_size_request(240, -1)
+            sc.set_draw_value(True)
+            sc.set_value(t[key])
+            sc.connect("value-changed", lambda s: (t.__setitem__(key, int(s.get_value())), changed()))
+            widgets[key] = lambda: sc.set_value(t[key])
+            return row(box, text, sc, sub)
+
+        def switch(box, key, text, sub=None):
+            s = Gtk.Switch(active=bool(t[key]))
+            s.connect("notify::active", lambda s_, *_: (t.__setitem__(key, s_.get_active()), changed()))
+            widgets[key] = lambda: s.set_active(bool(t[key]))
+            return row(box, text, s, sub)
+
+        def entry(box, key, text, sub=None):
+            e = Gtk.Entry(text=t[key], width_chars=26)
+            e.connect("changed", lambda e_: (t.__setitem__(key, e_.get_text()), changed()))
+            widgets[key] = lambda: e.get_text() != t[key] and e.set_text(t[key])
+            return row(box, text, e, sub)
+
+        def rgba(h):
+            c = Gdk.RGBA()
+            c.parse(h)
+            return c
+
+        def to_hex(c):
+            return "#%02x%02x%02x" % (round(c.red * 255), round(c.green * 255), round(c.blue * 255))
+
+        def color(box, key, text, sub=None, on_pick=None):
+            cb = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(with_alpha=False))
+            cb.set_rgba(rgba(t[key]))
+
+            def picked(b, *_):
+                h = to_hex(b.get_rgba())
+                if h != t[key]:
+                    t[key] = h
+                    if on_pick:
+                        on_pick()
+                    changed()
+
+            cb.connect("notify::rgba", picked)
+            widgets[key] = lambda: cb.set_rgba(rgba(t[key]))
+            return row(box, text, cb, sub)
+
+        def choice(box, key, text, options, sub=None):
+            """Row of toggle buttons (one is on)."""
+            bx = Gtk.Box(spacing=6)
+            btns = {}
+
+            def mark():
+                for v, b_ in btns.items():
+                    (b_.add_css_class if t[key] == v else b_.remove_css_class)("on")
+
+            for v, label in options:
+                b_ = Gtk.Button(label=label, css_classes=["mode"])
+                b_.connect("clicked", lambda _b, v_=v: (t.__setitem__(key, v_), mark(), changed()))
+                btns[v] = b_
+                bx.append(b_)
+            mark()
+            widgets[key] = mark
+            if text:
+                return row(box, text, bx, sub)
+            box.append(bx)
+            return bx
+
+        # ── 🖼 Фон ──
+        p_bg = page("bg", "🖼 Фон")
+        p_bg.append(Gtk.Label(label="Что за экраном входа", xalign=0, css_classes=["section"]))
+        mode_box = choice(p_bg, "bg_mode", None, [("system", "🖥 Как на столе"), ("image", "🖼 Картинка"),
+                                                  ("video", "🎞 Видео"), ("color", "🎨 Цвет"),
+                                                  ("gradient", "🌈 Градиент")])
+        orig_mark = widgets["bg_mode"]
+
+        def mode_clicked():
+            orig_mark()
+            if t["bg_mode"] == "system":
+                t["bg"], t["poster"] = system_background()
+                t["_src"] = ""
+            elif t["bg_mode"] == "image" and is_video(t["bg"]):
+                t["bg"], t["poster"] = (t["poster"], "") if t["poster"] else ("", "")
+            elif t["bg_mode"] == "video" and t["bg"] and not is_video(t["bg"]):
+                t["bg"], t["poster"] = "", ""
+            changed()
+
+        for child in list_children(mode_box):
+            child.connect("clicked", lambda *_: mode_clicked())
+        cur = Gtk.Label(xalign=0, wrap=True, css_classes=["sub"])
+        p_bg.append(cur)
+        fb = Gtk.Button(label="📂  Свой файл — картинка или видео…", css_classes=["mode"], halign=Gtk.Align.START)
+        p_bg.append(fb)
+        sys_hint = Gtk.Label(xalign=0, wrap=True, css_classes=["foot"],
+                             label="«Как на столе» — те же обои (или живые обои), что сейчас на рабочем столе. "
+                                   "Меняются сами вместе с ними.")
+        p_bg.append(sys_hint)
+        col_rows = [color(p_bg, "color1", "Цвет 1"), color(p_bg, "color2", "Цвет 2"),
+                    slider(p_bg, "angle", "Угол градиента", 0, 360)]
+        slider(p_bg, "dim", "Затемнение", 0, 90, "чтобы часы и карточку было лучше видно")
+        blur_row = slider(p_bg, "blur", "Размытие", 0, 100, "для картинки (видео не размывается)")
+        gal_title = Gtk.Label(label="Мои обои — нажми, чтобы поставить", xalign=0, css_classes=["section"])
+        p_bg.append(gal_title)
+        gallery = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=6,
+                              min_children_per_line=3, column_spacing=8, row_spacing=8, homogeneous=True)
+        p_bg.append(gallery)
+
+        # ── 🎨 Цвета ──
+        p_col = page("colors", "🎨 Цвета")
+        p_col.append(Gtk.Label(label="Акцент — заголовок, рамка, кнопка входа, свечение", xalign=0,
+                               css_classes=["section"]))
+        acc_sw = Gtk.Switch(active=t["accent_mode"] == "system")
+
+        def acc_mode(s, *_):
+            t["accent_mode"] = "system" if s.get_active() else "custom"
+            if t["accent_mode"] == "system":
+                t["accent"] = system_accent()
+                widgets["accent"]()
+            changed()
+
+        acc_sw.connect("notify::active", acc_mode)
+        widgets["accent_mode"] = lambda: acc_sw.set_active(t["accent_mode"] == "system")
+        row(p_col, "Цвет из обоев", acc_sw, "меняется вместе с цветом системы")
+        acc_row = color(p_col, "accent", "Свой цвет", on_pick=lambda: (t.__setitem__("accent_mode", "custom"),
+                                                                       acc_sw.set_active(False)))
+        sw_box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=10, min_children_per_line=5,
+                             column_spacing=6, row_spacing=6)
+        for h in SWATCHES:
+            b_ = Gtk.Button(css_classes=["swatch"], tooltip_text=h)
+            prov = Gtk.CssProvider()
+            prov.load_from_string(f"button {{ background: {h}; }}")
+            b_.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+
+            def pick(_b, h_=h):
+                t["accent"], t["accent_mode"] = h_, "custom"
+                acc_sw.set_active(False)
+                widgets["accent"]()
+                changed()
+
+            b_.connect("clicked", pick)
+            sw_box.append(b_)
+        p_col.append(sw_box)
+        switch(p_col, "glow", "Неоновое свечение", "часы, карточка и кнопка светятся цветом акцента")
+
+        # ── 🪪 Карточка ──
+        p_card = page("card", "🪪 Карточка")
+        choice(p_card, "position", "Где карточка", [("left", "◧ Слева"), ("center", "◫ Центр"), ("right", "◨ Справа")])
+        slider(p_card, "card_opacity", "Непрозрачность", 0, 100, "0 — только поля, без подложки")
+        slider(p_card, "radius", "Скругление углов", 0, 40)
+        p_card.append(Gtk.Label(label="Логотип и тексты", xalign=0, css_classes=["section"]))
+        choice(p_card, "logo", "Логотип", [("crest", "✝ Герб V"), ("custom", "🖼 Свой"), ("none", "Без")])
+        lb_ = Gtk.Button(label="📂  Выбрать картинку-логотип…", css_classes=["mode"], halign=Gtk.Align.START)
+        p_card.append(lb_)
+        entry(p_card, "title", "Заголовок", "пусто — без заголовка")
+        entry(p_card, "greeting", "Приветствие", "{name} — имя пользователя")
+
+        # ── 🕒 Часы ──
+        p_clock = page("clock", "🕒 Часы")
+        switch(p_clock, "show_clock", "Показывать часы")
+        switch(p_clock, "clock_24h", "24-часовой формат", "выкл — 9:41 вместо 21:41")
+        slider(p_clock, "clock_size", "Размер часов", 48, 150)
+        switch(p_clock, "show_date", "Показывать дату")
+
+        # ── ⚙ Прочее ──
+        p_misc = page("misc", "⚙ Прочее")
+        switch(p_misc, "show_power", "Кнопки «Сон / Перезагрузка / Выключение»")
+        switch(p_misc, "show_hint", "Подсказка «Alt+Shift — сменить раскладку»")
+        p_misc.append(Gtk.Label(label="Мониторы и раскладки на экране входа берутся из твоих настроек niri. "
+                                      "Поменял монитор или языки — обнови (спросит пароль):",
+                                xalign=0, wrap=True, css_classes=["sub"]))
+        up = Gtk.Button(label="🔄  Обновить мониторы и раскладки", css_classes=["mode"], halign=Gtk.Align.START)
+        up.connect("clicked", lambda *_: terminal(f"'{login_tool()}' update"))
+        p_misc.append(up)
+        p_misc.append(Gtk.Label(label="Вернуть старый экран входа (SDDM): vendetta-login remove", xalign=0,
+                                css_classes=["foot"]))
+
+        # ── bottom bar ──
+        bar = Gtk.Box(spacing=10)
+        msg = Gtk.Label(xalign=0, hexpand=True, wrap=True, css_classes=["sub"])
+        bar.append(msg)
+        reset = Gtk.Button(label="↺  По умолчанию", css_classes=["mode"])
+        close = Gtk.Button(label="Закрыть", css_classes=["mode"])
+        save_btn = Gtk.Button(label="💾  Сохранить", css_classes=["mode", "on"])
+        for w in (reset, close, save_btn):
+            bar.append(w)
+        root.append(bar)
+
+        def status(text):
+            msg.set_label(text)
+            return False
+
+        def refresh_visibility():
+            m = t["bg_mode"]
+            for r_ in col_rows[:1]:
+                r_.set_visible(m in ("color", "gradient"))
+            for r_ in col_rows[1:]:
+                r_.set_visible(m == "gradient")
+            blur_row.set_visible(m in ("system", "image"))
+            fb.set_visible(m in ("image", "video"))
+            sys_hint.set_visible(m == "system")
+            gal_title.set_visible(m in ("image", "video", "system"))
+            gallery.set_visible(m in ("image", "video", "system"))
+            acc_row.set_sensitive(True)
+            lb_.set_visible(t["logo"] == "custom")
+            if m in ("system", "image", "video"):
+                f = os.path.basename(t["bg"]) if t["bg"] else "не выбрано"
+                if m == "system":
+                    f = os.path.basename(system_background()[0]) or f
+                cur.set_label(("Сейчас: " if m != "system" else "На столе сейчас: ") + f)
+                cur.set_visible(True)
+            else:
+                cur.set_visible(False)
+            for path, btn in ui["thumbs"].items():
+                (btn.add_css_class if path == t["bg"] else btn.remove_css_class)("on")
+
+        def refresh_all():
+            for f in widgets.values():
+                f()
+            changed()
+
+        def apply_preset(vals):
+            for k, v in vals.items():
+                t[k] = v
+            if t["accent_mode"] == "system":
+                t["accent"] = system_accent()
+            refresh_all()
+            status("Пресет применён — нажми «Сохранить», чтобы оставить")
+
+        def set_bg(path):
+            if not path:
+                return
+            if is_video(path):
+                t["bg_mode"], t["bg"] = "video", path
+                t["poster"] = ""
+                status("Готовлю кадр из видео…")
+
+                def work():
+                    p = make_poster(path, PREVIEW_DIR)
+                    GLib.idle_add(lambda: (t.__setitem__("poster", p) if t["bg"] == path else None,
+                                           status("" if p else "Кадр из видео не получился (нет ffmpeg?)"),
+                                           area.queue_draw()) and False)
+
+                threading.Thread(target=work, daemon=True).start()
+            else:
+                t["bg_mode"], t["bg"], t["poster"] = "image", path, ""
+            orig_mark()
+            changed()
+
+        def choose_file(title_, filters, done):
+            dlg = Gtk.FileDialog(title=title_, modal=True)
+            store = Gio.ListStore.new(Gtk.FileFilter)
+            for name, exts in filters:
+                ff = Gtk.FileFilter(name=name)
+                for e in exts:
+                    ff.add_suffix(e.lstrip("."))
+                store.append(ff)
+            dlg.set_filters(store)
+            if os.path.isdir(WALLS):
+                dlg.set_initial_folder(Gio.File.new_for_path(os.path.dirname(WALLS)))
+
+            def fin(d, res):
+                try:
+                    f = d.open_finish(res)
+                    if f and f.get_path():
+                        done(f.get_path())
+                except GLib.Error:
+                    pass
+
+            dlg.open(win, None, fin)
+
+        fb.connect("clicked", lambda *_: choose_file(
+            "Картинка или видео для экрана входа",
+            [("Картинки и видео", IMAGE_EXT + VIDEO_EXT), ("Картинки", IMAGE_EXT), ("Видео", VIDEO_EXT)], set_bg))
+
+        def set_logo(path):
+            t["logo"], t["logo_file"] = "custom", path
+            widgets["logo"]()
+            changed()
+
+        lb_.connect("clicked", lambda *_: choose_file("Логотип (лучше квадратный PNG)", [("Картинки", IMAGE_EXT)],
+                                                      set_logo))
+
+        # gallery: wallpapers + live wallpapers, thumbnails decoded in the background
+        def gallery_items():
+            items = []
+            for d in (WALLS, os.path.join(HOME, "Pictures", "Wallpapers")):
+                try:
+                    items += [(os.path.join(d, f), None) for f in sorted(os.listdir(d))
+                              if f.lower().endswith(IMAGE_EXT)]
+                except OSError:
+                    pass
+            for d in (LIVE, os.path.join(LIVE, "custom"), os.path.join(LIVE, "anim")):
+                try:
+                    for f in sorted(os.listdir(d)):
+                        if f.lower().endswith(VIDEO_EXT) and ".part." not in f:
+                            v = os.path.join(d, f)
+                            items.append((v, poster_for(v)))
+                except OSError:
+                    pass
+            seen, out = set(), []
+            for p, ps in items:
+                if p not in seen:
+                    seen.add(p)
+                    out.append((p, ps))
+            return out[:120]
+
+        def add_thumb(path, pb):
+            btn = Gtk.Button(css_classes=["thumbbtn"], tooltip_text=os.path.basename(path))
+            ov = Gtk.Overlay()
+            pic = Gtk.Picture.new_for_paintable(Gdk.Texture.new_for_pixbuf(pb))
+            pic.set_size_request(150, 84)
+            pic.set_content_fit(Gtk.ContentFit.COVER)
+            pic.add_css_class("thumb")
+            ov.set_child(pic)
+            if is_video(path):
+                ov.add_overlay(Gtk.Label(label="🎞", halign=Gtk.Align.END, valign=Gtk.Align.END,
+                                         margin_end=6, margin_bottom=4))
+            btn.set_child(ov)
+            btn.connect("clicked", lambda *_: set_bg(path))
+            ui["thumbs"][path] = btn
+            gallery.append(btn)
+            if path == t["bg"]:
+                btn.add_css_class("on")
+            return False
+
+        def load_thumbs():
+            for path, poster in gallery_items():
+                src = poster or (path if not is_video(path) else make_poster(path, PREVIEW_DIR))
+                if not src:
+                    continue
+                try:
+                    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(src, 300, 168, False)
+                except GLib.Error:
+                    continue
+                GLib.idle_add(add_thumb, path, pb)
+
+        threading.Thread(target=load_thumbs, daemon=True).start()
+
+        # ── preview drawing (the real login screen in small) ──
+        def still_pixbuf(w, h):
+            mode = t["bg_mode"]
+            src = ""
+            if mode in ("system", "image"):
+                src = t["poster"] if is_video(t["bg"]) else t["bg"]
+            elif mode == "video":
+                src = t["poster"]
+            key = (src, w, h, t["blur"])
+            if key == ui["still_key"]:
+                return ui["still"]
+            pb = None
+            if src and os.path.isfile(src):
+                try:
+                    pb = GdkPixbuf.Pixbuf.new_from_file(src)
+                    sw_, sh_ = pb.get_width(), pb.get_height()
+                    sc = max(w / sw_, h / sh_)
+                    nw, nh = max(1, int(sw_ * sc)), max(1, int(sh_ * sc))
+                    pb = pb.scale_simple(nw, nh, GdkPixbuf.InterpType.BILINEAR)
+                    pb = pb.new_subpixbuf((nw - w) // 2, (nh - h) // 2, w, h).copy()
+                    if t["blur"] > 0:  # same trick as the login screen, scaled to the preview
+                        k = 1 + t["blur"] / 100.0 * 30 * (w / 1280)
+                        for _ in range(2):
+                            small = pb.scale_simple(max(2, int(w / k)), max(2, int(h / k)),
+                                                    GdkPixbuf.InterpType.BILINEAR)
+                            pb = small.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+                except (GLib.Error, ValueError, ZeroDivisionError):
+                    pb = None
+            ui["still"], ui["still_key"] = pb, key
+            return pb
+
+        def logo_pixbuf():
+            src = t["logo_file"] if t["logo"] == "custom" else crest_src if t["logo"] == "crest" else ""
+            if src == ui["logo_key"]:
+                return ui["logo"]
+            pb = None
+            if src and os.path.isfile(src):
+                try:
+                    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(src, 96, 96, True)
+                except GLib.Error:
+                    pb = None
+            ui["logo"], ui["logo_key"] = pb, src
+            return pb
+
+        def c3(h):
+            h = h.lstrip("#")
+            return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+        def rrect(cr, x, y, w, h, r):
+            import math
+            r = max(0, min(r, w / 2, h / 2))
+            cr.new_sub_path()
+            cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+            cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+            cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+            cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+            cr.close_path()
+
+        def text(cr, s, size, x, y, rgb_, bold=False, mono=False, anchor="center", alpha=1.0, spacing=0):
+            lay = PangoCairo.create_layout(cr)
+            fd = Pango.FontDescription.from_string(
+                ("JetBrains Mono Nerd Font " if mono else "Sans ") + ("Bold " if bold else "") + f"{max(1, size):.1f}px")
+            lay.set_font_description(fd)
+            if spacing:
+                attrs = Pango.AttrList()
+                attrs.insert(Pango.attr_letter_spacing_new(int(spacing * Pango.SCALE)))
+                lay.set_attributes(attrs)
+            lay.set_text(s, -1)
+            _ink, log_ = lay.get_pixel_extents()
+            tx = x - log_.width / 2 if anchor == "center" else x
+            cr.set_source_rgba(*rgb_, alpha)
+            cr.move_to(tx, y)
+            PangoCairo.show_layout(cr, lay)
+            return log_.height
+
+        def draw(_a, cr, w, h):
+            import math
+            s = w / 1280.0
+            mode = t["bg_mode"]
+            # background
+            if mode == "color":
+                cr.set_source_rgb(*c3(t["color1"]))
+                cr.paint()
+            elif mode == "gradient":
+                ang = math.radians(t["angle"] - 90)
+                dx, dy = math.cos(ang), math.sin(ang)
+                half = abs(w * dx) / 2 + abs(h * dy) / 2
+                import cairo
+                g = cairo.LinearGradient(w / 2 - dx * half, h / 2 - dy * half, w / 2 + dx * half, h / 2 + dy * half)
+                g.add_color_stop_rgb(0, *c3(t["color1"]))
+                g.add_color_stop_rgb(1, *c3(t["color2"]))
+                cr.set_source(g)
+                cr.paint()
+            else:
+                cr.set_source_rgb(0.02, 0.02, 0.03)
+                cr.paint()
+                pb = still_pixbuf(int(w), int(h))
+                if pb:
+                    Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+                    cr.paint()
+                elif mode == "video":
+                    text(cr, "🎞 видео", 22 * s * 1.6, w / 2, h * 0.15, (1, 1, 1), alpha=0.5)
+            dim = t["dim"] / 100
+            import cairo
+            g = cairo.LinearGradient(0, 0, 0, h)
+            g.add_color_stop_rgba(0, 0, 0, 0, dim * 0.8)
+            g.add_color_stop_rgba(0.55, 0, 0, 0, dim)
+            g.add_color_stop_rgba(1, 0, 0, 0, min(0.95, dim + 0.3))
+            cr.set_source(g)
+            cr.paint()
+
+            acc = c3(t["accent"])
+            # layout like the login screen: clock, date, card in one column
+            logo = logo_pixbuf()
+            card_w = 468 * s
+            card_h = 60 * s
+            if logo:
+                card_h += 88 * s + 12 * s
+            if t["title"].strip():
+                card_h += 30 * s + 12 * s
+            card_h += 20 * s + 12 * s  # greeting
+            card_h += (42 + 12 + 42) * s  # user + password
+            clock_h = (t["clock_size"] * 1.25 * s if t["show_clock"] else 0)
+            date_h = (max(14, t["clock_size"] / 4.4) * 1.4 * s + 26 * s if t["show_date"] else (22 * s if t["show_clock"] else 0))
+            total = clock_h + date_h + card_h
+            top = max(10 * s, (h - 90 * s - total) / 2 + 12 * s)
+            cx = {"center": w / 2, "left": 90 * s + card_w / 2, "right": w - 90 * s - card_w / 2}[t["position"]]
+            y = top
+            if t["show_clock"]:
+                import time as _t
+                now = _t.localtime()
+                clk = _t.strftime("%H:%M", now) if t["clock_24h"] else _t.strftime("%I:%M", now).lstrip("0")
+                if t["glow"]:
+                    for i, al in ((6, 0.06), (3, 0.10)):
+                        for ox, oy in ((-i, 0), (i, 0), (0, -i), (0, i)):
+                            text(cr, clk, t["clock_size"] * s, cx + ox * s, y + oy * s, acc, bold=True, mono=True,
+                                 alpha=al)
+                text(cr, clk, t["clock_size"] * s, cx, y, (1, 1, 1), bold=True, mono=True)
+                y += clock_h
+            if t["show_date"]:
+                d = ["ПОНЕДЕЛЬНИК", "ВТОРНИК", "СРЕДА", "ЧЕТВЕРГ", "ПЯТНИЦА", "СУББОТА", "ВОСКРЕСЕНЬЕ"]
+                import time as _t
+                now = _t.localtime()
+                text(cr, f"{d[now.tm_wday]}, {now.tm_mday}", max(14, t["clock_size"] / 4.4) * s, cx, y,
+                     (1, 1, 1), alpha=0.8, spacing=2 * s)
+                y += date_h
+            elif t["show_clock"]:
+                y += 22 * s
+            # card
+            x0 = cx - card_w / 2
+            op = t["card_opacity"] / 100
+            r = t["radius"] * s
+            if t["glow"] and op > 0.02:
+                for i in range(6, 0, -1):
+                    rrect(cr, x0 - i * 3 * s, y - i * 3 * s, card_w + i * 6 * s, card_h + i * 6 * s, r + i * 3 * s)
+                    cr.set_source_rgba(*acc, 0.025)
+                    cr.fill()
+            rrect(cr, x0, y, card_w, card_h, r)
+            cr.set_source_rgba(10 / 255, 10 / 255, 14 / 255, 0.92 * op)
+            cr.fill_preserve()
+            cr.set_source_rgba(*acc, 0.45 * max(op, 0.3) if op > 0.02 else 0)
+            cr.set_line_width(max(1, 1 * s))
+            cr.stroke()
+            yy = y + 30 * s
+            if logo:
+                ls = 88 * s / max(logo.get_width(), logo.get_height())
+                cr.save()
+                cr.translate(cx - logo.get_width() * ls / 2, yy)
+                cr.scale(ls, ls)
+                Gdk.cairo_set_source_pixbuf(cr, logo, 0, 0)
+                cr.paint()
+                cr.restore()
+                yy += 88 * s + 12 * s
+            if t["title"].strip():
+                text(cr, t["title"], 22 * s, cx, yy, acc, bold=True, mono=True, spacing=6 * s)
+                yy += 30 * s + 12 * s
+            name = os.environ.get("USER", "user")
+            text(cr, t["greeting"].replace("{name}", name.capitalize()), 15 * s, cx, yy, (1, 1, 1), alpha=0.8)
+            yy += 20 * s + 12 * s
+            fr = min(t["radius"], 14) * s
+            for i_, label_ in enumerate((name, "Пароль")):
+                fw = card_w - 68 * s - (50 * s if i_ == 1 else 0)
+                rrect(cr, x0 + 34 * s, yy, fw, 42 * s, fr)
+                cr.set_source_rgba(1, 1, 1, 0.07)
+                cr.fill_preserve()
+                cr.set_source_rgba(*(acc if i_ == 1 else (1, 1, 1)), 0.6 if i_ == 1 else 0.14)
+                cr.set_line_width(max(1, 1 * s))
+                cr.stroke()
+                text(cr, label_, 14 * s, x0 + 46 * s, yy + 12 * s, (1, 1, 1), anchor="left",
+                     alpha=0.9 if i_ == 0 else 0.45)
+                if i_ == 1:
+                    rrect(cr, x0 + card_w - 34 * s - 42 * s, yy, 42 * s, 42 * s, fr)
+                    cr.set_source_rgba(*acc, 1)
+                    cr.fill()
+                    text(cr, "➜", 16 * s, x0 + card_w - 34 * s - 21 * s, yy + 11 * s, (1, 1, 1), bold=True)
+                yy += 54 * s
+            # bottom row
+            if t["show_power"]:
+                for i_ in range(3):
+                    bx = w - 30 * s - 52 * s - i_ * 64 * s
+                    rrect(cr, bx, h - 22 * s - 16 * s - 52 * s, 52 * s, 52 * s, 14 * s)
+                    cr.set_source_rgba(10 / 255, 10 / 255, 14 / 255, 0.65)
+                    cr.fill()
+            if t["show_hint"]:
+                text(cr, "Alt+Shift — сменить раскладку", 11 * s, 30 * s, h - 22 * s - 14 * s, (1, 1, 1),
+                     anchor="left", alpha=0.6)
+
+        area.set_draw_func(draw)
+
+        def resize_preview(*_):
+            # keep 16:10 and use the room the window gives
+            wd = max(360, min(760, int(win.get_width() * 0.45)))
+            area.set_content_width(wd)
+            area.set_content_height(int(wd * 0.625))
+
+        win.connect("notify::default-width", resize_preview)
+        resize_preview()
+
+        # ── actions ──
+        def do_full(*_):
+            cmd = greeter_cmd()
+            if not cmd:
+                return status("Не нашёл vendetta-greeter")
+            os.makedirs(PREVIEW_DIR, exist_ok=True)
+            pv = dict(t)
+            if pv["logo"] == "crest" and crest_src:
+                pv["logo"], pv["logo_file"] = "custom", crest_src
+            if pv["bg_mode"] == "system" and is_video(pv["bg"]):
+                pv["bg_mode"] = "video"
+            path = os.path.join(PREVIEW_DIR, "theme.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({k: pv.get(k) for k in DEFAULTS}, f, ensure_ascii=False)
+            subprocess.Popen(cmd + ["--demo", path], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            status("Предпросмотр открыт — Esc закрывает")
+
+        def do_save(*_):
+            if not writable():
+                check_install()
+                return status("Не могу сохранить: сначала нажми «Обновить» сверху и введи пароль в терминале")
+            save_btn.set_sensitive(False)
+            status("Сохраняю…")
+            snap = dict(t)
+
+            def work():
+                try:
+                    res = save(snap)
+                    err = ""
+                except OSError as e:
+                    res, err = None, str(e)
+
+                def done():
+                    nonlocal saved
+                    save_btn.set_sensitive(True)
+                    if err:
+                        return status("Не получилось сохранить: " + err)
+                    for k in ("bg", "poster", "logo_file", "_src", "accent"):
+                        if res.get(k) is not None:
+                            t[k] = res[k]
+                    saved = json.dumps({k: t.get(k) for k in DEFAULTS}, sort_keys=True)
+                    changed()
+                    status("✔ Сохранено — увидишь при следующем входе (или нажми «Посмотреть на весь экран»)")
+                    return False
+
+                GLib.idle_add(done)
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def do_reset(*_):
+            for k, v in DEFAULTS.items():
+                t[k] = v
+            t["bg"], t["poster"] = system_background()
+            t["accent"] = system_accent()
+            refresh_all()
+            status("Всё как по умолчанию — «Сохранить», чтобы оставить")
+
+        full.connect("clicked", do_full)
+        save_btn.connect("clicked", do_save)
+        reset.connect("clicked", do_reset)
+        close.connect("clicked", lambda *_: win.close())
+        GLib.timeout_add_seconds(20, lambda: (area.queue_draw(), True)[1])  # clock in the preview
+        changed(redraw=False)
+        check_install()
+        GLib.timeout_add(1500, check_install)
+        win.present()
+
+    app.connect("activate", activate)
+    app.run([sys.argv[0]])
+
+
+def list_children(w):
+    out, c = [], w.get_first_child()
+    while c:
+        out.append(c)
+        c = c.get_next_sibling()
+    # choice() puts the buttons in a box inside a row
+    if len(out) == 1 and out[0].get_first_child():
+        return list_children(out[0])
+    return out
+
+
+if __name__ == "__main__":
+    if "--sync" in sys.argv:
+        sys.exit(sync())
+    if sys.argv[1:2] in (["-h"], ["--help"]):
+        print(__doc__)
+        sys.exit(0)
+    gui()

@@ -74,6 +74,16 @@ window-rule {
     default-window-height { fixed 700; }
 }
 
+// Compact ambient music selector: one floating window near the top of the screen.
+window-rule {
+    match app-id=r#"^io\.furryniri\.Music$"#
+    open-floating true
+    open-focused true
+    default-column-width { fixed 440; }
+    default-window-height { fixed 260; }
+    default-floating-position x=0 y=8 relative-to="top"
+}
+
 // Picture-in-Picture & utility dialogs
 window-rule {
     match app-id=r#"firefox$"# title="^Picture-in-Picture$"

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Toggle full-screen recording with wf-recorder.
+set -euo pipefail
+
+OUT_DIR="$HOME/Videos/Recordings"
+mkdir -p "$OUT_DIR"
+
+if pgrep -x wf-recorder >/dev/null 2>&1; then
+    pkill -INT -x wf-recorder
+    notify-send -a "Vendetta Niri" "Запись остановлена" "Видео сохранено в $OUT_DIR"
+    exit 0
+fi
+
+FILE="$OUT_DIR/screen-$(date +'%Y-%m-%d_%H-%M-%S').mp4"
+notify-send -a "Vendetta Niri" "Запись экрана началась" "Нажмите Mod+Ctrl+Shift+R, чтобы остановить"
+wf-recorder --audio -f "$FILE" >/dev/null 2>&1 &

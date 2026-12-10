@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# ✝ Vendetta OS — own login screen (greetd + vendetta-greeter). Replaces SDDM / Plasma Login,
+# so the system no longer needs KDE Plasma to log in or to come back after "log out".
+#
+#   vendetta-login install     put the login screen in and make it the one that starts at boot
+#   vendetta-login update      new code + monitors / keyboard from your niri config on the login screen
+#   vendetta-login settings    its look: background (picture / video / color), colors, clock… (= ✝ Hub → 🔐)
+#   vendetta-login remove      go back to the login manager you had before (SDDM, …)
+#   vendetta-login status      what starts at boot now
+#   vendetta-login demo        look at the login screen in a window (nothing changes)
+#
+# Run as your normal user (not root): sudo asks for the password itself.
+set -euo pipefail
+
+# the rice folder: next to this script in the repo, or the copy bootstrap.sh keeps
+SRC="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+[[ -f "$SRC/greeter/vendetta-greeter" ]] || SRC="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/furry-niri/src" 2>/dev/null || true)"
+for _d in "${XDG_DATA_HOME:-$HOME/.local/share}/furry-niri-rice" "$HOME/Projects/vendetta-os" "$HOME/vendetta-os"; do
+  [[ -f "$SRC/greeter/vendetta-greeter" ]] || SRC="$_d"
+done
+[[ -f "$SRC/greeter/vendetta-greeter" ]] || { echo "Не нашёл папку Vendetta OS (greeter/). Обнови: bootstrap.sh"; exit 1; }
+ETC=/etc/vendetta-greeter
+THEME_DIR=/var/lib/vendetta-greeter/theme
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
+G=$'\e[1;32m'; R=$'\e[1;31m'; W=$'\e[1;37m'; N=$'\e[0m'
+log()  { printf '%s[ ✝ ]%s %s\n' "$G" "$N" "$*"; }
+ok()   { printf '%s[ OK ]%s %s\n' "$G" "$N" "$*"; }
+warn() { printf '%s[ !! ]%s %s\n' "$R" "$N" "$*"; }
+die()  { warn "$*"; exit 1; }
+
+current_dm() {
+  local l
+  l="$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || true)"
+  [[ -n "$l" && -e "$l" ]] && basename "$l" .service
+}
+
+# crest / monitors / keyboard from this user's rice → /etc/vendetta-greeter (root: niri reads them as config)
+sync_look() {
+  local crest="$CFG/noctalia/stickers/vendetta-crest.png"
+  [[ -f "$crest" ]] || crest="$SRC/config/noctalia/stickers/vendetta-crest.png"
+  if [[ -f "$crest" ]]; then sudo install -m644 "$crest" "$ETC/crest.png"; fi
+  for k in display keyboard; do
+    if [[ -f "$CFG/niri/cfg/$k.kdl" ]]; then
+      sudo install -m644 "$CFG/niri/cfg/$k.kdl" "$ETC/$k.kdl"
+    else
+      sudo rm -f "$ETC/$k.kdl"
+    fi
+  done
+  # the look (✝ Hub → 🔐 Экран входа) lives in a folder you own: changing it needs no password
+  sudo install -d -m755 /var/lib/vendetta-greeter
+  sudo install -d -m755 -o "$(id -un)" -g "$(id -gn)" "$THEME_DIR"
+  sudo chown "$(id -un):$(id -gn)" "$THEME_DIR"; sudo chmod 755 /var/lib/vendetta-greeter "$THEME_DIR"
+  [[ -w "$THEME_DIR" ]] || warn "Папка $THEME_DIR не стала твоей — настройки сохранять не получится"
+  sudo rm -f "$ETC"/background.{png,jpg,jpeg,webp} "$ETC/theme.env"   # first version kept the look here
+  python3 "$SRC/bin/vendetta-login-settings" --sync || warn "Не получилось обновить фон экрана входа"
+}
+
+# 🔑 the login password also unlocks the keyring (GNOME Keyring / KWallet), like Plasma Login / SDDM did.
+# Only "optional" lines: if anything is off, logging in still works.
+PAM=/etc/pam.d/greetd
+pam_keyring() {
+  [[ -f "$PAM" ]] || return 0
+  local mods=() m
+  [[ -e /usr/lib/security/pam_gnome_keyring.so ]] && mods+=(pam_gnome_keyring)
+  [[ -e /usr/lib/security/pam_kwallet5.so ]] && mods+=(pam_kwallet5)
+  ((${#mods[@]})) || return 0
+  for m in "${mods[@]}"; do
+    grep -q "$m.so" "$PAM" && continue
+    [[ -f "$PAM.before-vendetta" ]] || sudo cp -a "$PAM" "$PAM.before-vendetta"
+    sudo python3 - "$PAM" "$m" <<'PYTHON'
+import sys
+path, mod = sys.argv[1], sys.argv[2]
+lines = open(path).read().splitlines()
+auth = f"auth       optional     {mod}.so    # vendetta-login"
+sess = f"session    optional     {mod}.so auto_start    # vendetta-login"
+last = lambda kind: max([i for i, l in enumerate(lines) if l.split()[:1] == [kind]], default=len(lines) - 1)
+lines.insert(last("auth") + 1, auth)
+lines.insert(last("session") + 1, sess)
+open(path, "w").write("\n".join(lines) + "\n")
+PYTHON
+    ok "Пароль входа теперь сам открывает связку ключей ($m)"
+  done
+}
+
+install_files() {
+  sudo install -Dm755 "$SRC/greeter/vendetta-greeter" /usr/local/bin/vendetta-greeter
+  sudo install -Dm755 "$SRC/greeter/vendetta-greeter-session" /usr/local/bin/vendetta-greeter-session
+  sudo install -Dm644 "$SRC/greeter/niri.kdl" "$ETC/niri.kdl"
+  sudo install -d -m755 -o greeter -g greeter /var/cache/vendetta-greeter
+  sync_look
+  pam_keyring
+  if command -v niri >/dev/null && ! niri validate -c "$ETC/niri.kdl" >/dev/null 2>&1; then
+    # a personal display/keyboard file niri does not like must not break the login screen
+    sudo rm -f "$ETC/display.kdl" "$ETC/keyboard.kdl"
+    niri validate -c "$ETC/niri.kdl" || die "niri не принял конфиг экрана входа — ничего не переключаю"
+    warn "Твои display.kdl/keyboard.kdl не подошли экрану входа — взял настройки по умолчанию"
+  fi
+}
+
+cmd_install() {
+  [[ $EUID -ne 0 ]] || die "Запускай НЕ от root (без sudo) — пароль спросят сами."
+  command -v pacman >/dev/null || die "Нужен CachyOS / Arch (pacman)."
+  command -v niri >/dev/null || die "Сначала поставь Vendetta OS (нужен niri)."
+  log "Ставлю greetd и GTK4 (pacman спросит пароль)…"
+  sudo pacman -S --needed --noconfirm greetd python-gobject python-cairo gtk4 ffmpeg \
+    gst-plugins-base gst-plugins-good gst-libav   # gst-*: video backgrounds on the login screen
+  id greeter >/dev/null 2>&1 || sudo systemd-sysusers
+  id greeter >/dev/null 2>&1 || die "Пользователь greeter не создан (пакет greetd?)"
+  python3 -m py_compile "$SRC/greeter/vendetta-greeter" || die "vendetta-greeter не компилируется"
+
+  install_files
+
+  # greetd config (old one kept once as config.toml.before-vendetta)
+  if [[ -f /etc/greetd/config.toml && ! -f /etc/greetd/config.toml.before-vendetta ]]; then
+    sudo cp -a /etc/greetd/config.toml /etc/greetd/config.toml.before-vendetta
+  fi
+  sudo install -d /etc/greetd
+  sudo tee /etc/greetd/config.toml >/dev/null <<'EOF'
+# ✝ Vendetta OS login screen (vendetta-login). Undo: vendetta-login remove
+[terminal]
+vt = 1
+
+[default_session]
+command = "/usr/local/bin/vendetta-greeter-session"
+user = "greeter"
+EOF
+
+  # switch the boot login manager: SDDM / Plasma Login / … → greetd
+  local old
+  old="$(current_dm || true)"
+  if [[ -n "$old" && "$old" != greetd ]]; then
+    echo "$old" | sudo tee "$ETC/previous-dm" >/dev/null
+    sudo systemctl disable "$old.service" || true
+    ok "Отключил старый экран входа: $old"
+  fi
+  sudo systemctl enable -f greetd.service
+  ok "Экран входа Vendetta включён (greetd)."
+  printf '\n%sПерезагрузи компьютер — после этого вход и «Завершить сеанс» больше не зависят от KDE Plasma.%s\n' "$W" "$N"
+  printf 'Проверить вид без перезагрузки: %svendetta-login demo%s\n' "$G" "$N"
+  printf 'Настроить вид (фон, видео, цвета, часы): %s✝ Hub → 🔐 Экран входа%s\n' "$G" "$N"
+  printf 'Вернуть как было: %svendetta-login remove%s\n' "$G" "$N"
+}
+
+cmd_update() {
+  [[ -f "$ETC/niri.kdl" ]] || die "Экран входа ещё не установлен: vendetta-login install"
+  install_files
+  ok "Экран входа обновлён"
+}
+
+cmd_remove() {
+  local prev=""
+  prev="$(cat "$ETC/previous-dm" 2>/dev/null || true)"
+  if [[ -n "$prev" ]] && systemctl cat "$prev.service" >/dev/null 2>&1; then
+    sudo systemctl disable greetd.service || true
+    sudo systemctl enable -f "$prev.service"
+    ok "Вернул $prev"
+  else
+    warn "Прежний экран входа (${prev:-неизвестен}) не найден — оставляю greetd, иначе после перезагрузки входа не будет."
+    warn "Если хочешь свой: sudo systemctl enable -f <имя>.service"
+  fi
+  if [[ -f /etc/greetd/config.toml.before-vendetta ]]; then
+    sudo mv -f /etc/greetd/config.toml.before-vendetta /etc/greetd/config.toml
+  elif [[ -n "$prev" ]] && systemctl cat "$prev.service" >/dev/null 2>&1; then
+    : # greetd is off anyway
+  else
+    # greetd stays the login manager: give it its plain text login, not our files
+    printf '[terminal]\nvt = 1\n\n[default_session]\ncommand = "agreety --cmd niri-session"\nuser = "greeter"\n' \
+      | sudo tee /etc/greetd/config.toml >/dev/null
+  fi
+  if [[ -f "$PAM.before-vendetta" ]]; then sudo mv -f "$PAM.before-vendetta" "$PAM"
+  elif [[ -f "$PAM" ]]; then sudo sed -i '/# vendetta-login$/d' "$PAM"; fi
+  sudo rm -f /usr/local/bin/vendetta-greeter /usr/local/bin/vendetta-greeter-session
+  sudo rm -rf "$ETC" /var/cache/vendetta-greeter /var/lib/vendetta-greeter
+  ok "Экран входа Vendetta удалён. Перезагрузи компьютер."
+}
+
+cmd_status() {
+  local dm
+  dm="$(current_dm || true)"
+  printf 'Экран входа при загрузке: %s%s%s\n' "$W" "${dm:-не задан}" "$N"
+  if [[ "$dm" == greetd ]] && grep -q vendetta-greeter-session /etc/greetd/config.toml 2>/dev/null; then
+    ok "Это экран входа Vendetta — KDE Plasma для входа не нужна"
+  elif [[ "$dm" == sddm || "$dm" == plasmalogin || "$dm" == plasma-login ]]; then
+    warn "Это экран входа KDE: без Plasma после выхода будет чёрный экран. Исправить: vendetta-login install"
+  fi
+  if command -v pacman >/dev/null; then
+    local kde
+    kde="$(pacman -Qq 2>/dev/null | grep -E '^(plasma-desktop|plasma-workspace|kwin|sddm|plasma-login-manager)$' | tr '\n' ' ' || true)"
+    [[ -n "$kde" ]] && printf 'Пакеты KDE в системе: %s\n' "$kde"
+  fi
+}
+
+cmd_demo() {
+  python3 "$SRC/greeter/vendetta-greeter" --demo
+}
+
+case "${1:-}" in
+  install) cmd_install ;;
+  update)  cmd_update ;;
+  remove|uninstall) cmd_remove ;;
+  status)  cmd_status ;;
+  demo)    cmd_demo ;;
+  settings) exec python3 "$SRC/bin/vendetta-login-settings" ;;
+  sync)    exec python3 "$SRC/bin/vendetta-login-settings" --sync ;;
+  *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

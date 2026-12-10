@@ -32,6 +32,14 @@ if [[ -f "$META_FILE" ]]; then
     source "$META_FILE"
 fi
 
+# Keep the cursor silhouette tinted with the same wallpaper/theme primary color.
+"$HOME/.local/bin/vendetta-cursor-sync" "$PRIMARY_HEX" >/dev/null 2>&1 || true
+
+# 🔐 login screen "as on the desktop" / "color from the wallpaper" follows (only if it is set up)
+if [[ -w /var/lib/vendetta-greeter/theme && -x "$HOME/.local/bin/vendetta-login-settings" ]]; then
+    setsid -f "$HOME/.local/bin/vendetta-login-settings" --sync >/dev/null 2>&1 < /dev/null || true
+fi
+
 # ── niri glitch window animation in the wallpaper accent color ──
 FX_IN="${XDG_CONFIG_HOME:-$HOME/.config}/niri/fx/glitch-anim.kdl.in"
 FX_OUT="${XDG_CONFIG_HOME:-$HOME/.config}/niri/cfg/glitch-anim.kdl"

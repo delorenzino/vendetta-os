@@ -14,6 +14,7 @@ import sys
 
 NAME = "🗕"
 STACK = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "furry-niri-min.stack")
+TARGETS = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "furry-niri-min.targets")
 
 
 def niri(*a):
@@ -40,8 +41,12 @@ def run(*cmd, inp=None):
         return ""
 
 
-def min_ws():
-    return next((w for w in j("workspaces") or [] if w.get("name") == NAME), None)
+def min_ws(output=None):
+    """Find the minimized workspace on an output, if one exists there."""
+    workspaces = [w for w in j("workspaces") or [] if w.get("name") == NAME]
+    if output is not None:
+        return next((w for w in workspaces if w.get("output") == output), None)
+    return workspaces[0] if workspaces else None
 
 
 def focused_ws():
@@ -49,11 +54,11 @@ def focused_ws():
 
 
 def minimized():
-    ws = min_ws()
-    if not ws:
-        return []
     order = stack()
-    wins = [w for w in j("windows") or [] if w.get("workspace_id") == ws["id"]]
+    hidden_ids = {w["id"] for w in j("workspaces") or [] if w.get("name") == NAME}
+    if not hidden_ids:
+        return []
+    wins = [w for w in j("windows") or [] if w.get("workspace_id") in hidden_ids]
     return sorted(wins, key=lambda w: order.index(w["id"]) if w["id"] in order else -1, reverse=True)
 
 
@@ -68,12 +73,24 @@ def save_stack(ids):
     open(STACK, "w").write(" ".join(map(str, ids[-50:])))
 
 
+def targets():
+    try:
+        return {int(k): v for k, v in json.load(open(TARGETS)).items()}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def save_targets(data):
+    with open(TARGETS, "w") as f:
+        json.dump(data, f)
+
+
 def minimize():
     win = j("focused-window")
     cur = focused_ws()
     if not win or not cur or cur.get("name") == NAME:
         return
-    ws = min_ws()
+    ws = min_ws(cur.get("output"))
     if not ws:
         # name the empty workspace at the end of this monitor: indexes 1..n of real workspaces stay the same
         empties = [w for w in j("workspaces") or [] if w["output"] == cur["output"] and not w.get("active_window_id")
@@ -83,28 +100,45 @@ def minimize():
             act("set-workspace-name", "--workspace", str(target["idx"]), NAME)
         else:
             act("set-workspace-name", NAME)  # fallback; shouldn't happen (niri keeps an empty one)
-        ws = min_ws()
+        ws = min_ws(cur.get("output"))
         if not ws:
             return
-    act("move-window-to-workspace", "--window-id", str(win["id"]), "--focus", "false", NAME)
+    act("move-window-to-workspace", "--window-id", str(win["id"]), "--focus", "false", str(ws["idx"]))
     save_stack([i for i in stack() if i != win["id"]] + [win["id"]])
+    saved = targets()
+    saved[win["id"]] = {"idx": cur["idx"], "name": cur.get("name"), "output": cur.get("output")}
+    save_targets(saved)
 
 
 def restore(win_id):
-    cur = focused_ws()
-    if not cur or cur.get("name") == NAME:
-        act("focus-workspace-previous")
+    saved = targets()
+    target = saved.get(win_id)
+    if target:
+        if target.get("output"):
+            act("focus-monitor", target["output"])
+        reference = target.get("name") or str(target.get("idx", 1))
+        act("focus-workspace", reference)
+    else:
+        # Older minimized entries have no saved destination; use the current desktop.
         cur = focused_ws()
-    act("move-window-to-workspace", "--window-id", str(win_id), "--focus", "true", str(cur["idx"]) if cur else "1")
+        if not cur or cur.get("name") == NAME:
+            act("focus-workspace-previous")
+            cur = focused_ws()
+        reference = str(cur["idx"]) if cur else "1"
+    act("move-window-to-workspace", "--window-id", str(win_id), "--focus", "true", reference)
     act("focus-window", "--id", str(win_id))
     save_stack([i for i in stack() if i != win_id])
+    saved.pop(win_id, None)
+    save_targets(saved)
     cleanup()
 
 
 def cleanup():
-    ws = min_ws()
-    if ws and not minimized():
-        act("unset-workspace-name", NAME)
+    # Each output can have its own hidden workspace. Clear only the empty one(s).
+    for ws in [w for w in j("workspaces") or [] if w.get("name") == NAME]:
+        wins = [w for w in j("windows") or [] if w.get("workspace_id") == ws["id"]]
+        if not wins:
+            act("unset-workspace-name", "--workspace", str(ws["idx"]))
 
 
 def label(w):

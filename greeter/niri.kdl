@@ -1,0 +1,45 @@
+// ✝ Vendetta OS — niri for the login screen only (greetd → vendetta-greeter-session).
+// No key binds on purpose: on the login screen nobody can open a terminal or apps.
+
+// monitors and keyboard layouts are copied from your own niri config by `vendetta-login install`
+include optional=true "display.kdl"
+include optional=true "keyboard.kdl"
+
+spawn-sh-at-startup "/usr/local/bin/vendetta-greeter || touch \"$VENDETTA_GREETER_FLAG\"; niri msg action quit --skip-confirmation"
+
+prefer-no-csd
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+animations {
+    off
+}
+
+layout {
+    gaps 0
+    focus-ring {
+        off
+    }
+    border {
+        off
+    }
+}
+
+window-rule {
+    open-fullscreen true
+    open-focused true
+}
+
+environment {
+    GDK_BACKEND "wayland"
+    GSETTINGS_BACKEND "memory"
+}
+
+cursor {
+    hide-after-inactive-ms 4000
+}
+
+binds {
+}

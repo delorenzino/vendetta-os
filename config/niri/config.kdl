@@ -6,6 +6,8 @@ include "./cfg/animation.kdl"
 include "./cfg/autostart.kdl"
 include "./cfg/keybinds.kdl"
 include "./cfg/input.kdl"
+// 🖱 mouse, touchpad, cursor: written by vendetta-mouse (✝ Hub → ⚙ Настройки системы), kept on updates
+include optional=true "./cfg/mouse.kdl"
 include optional=true "./cfg/keyboard.kdl"
 include "./cfg/display.kdl"
 include "./cfg/layout.kdl"
