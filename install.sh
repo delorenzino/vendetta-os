@@ -462,6 +462,21 @@ if ((!DRY)); then
   if bash "$BIN/noctalia-fastfetch-sync" >/dev/null 2>&1; then ok "Картинка для fastfetch готова"; fi
 fi
 
+# 🎯 Fortnite (Easy Anti-Cheat Linux v2): CachyOS's signed game kernel + Secure Boot keys + Epic Games Launcher.
+# Asked, never automatic: it changes Secure Boot keys (BitLocker / TPM-encrypted disks need their recovery keys).
+if ((!DRY)) && ((!UPDATE)) && [[ -t 0 || -t 1 ]] && [[ -e /dev/tty ]] \
+   && { command -v eac-setup >/dev/null || pacman -Si linux-cachyos-eac >/dev/null 2>&1; } \
+   && ! bash "$SRC/bin/vendetta-drivers" fortnite-status >/dev/null 2>&1; then
+  printf '\n%s🎯 Подготовить систему к Fortnite?%s (Secure Boot, игровое ядро CachyOS, Epic Games Launcher)\n' "$W" "$N"
+  printf '   Меняет ключи Secure Boot: если есть Windows с BitLocker — сначала приготовь ключ восстановления.\n'
+  read -rp "$(printf '%sПодготовить сейчас? [y/N] %s' "$G" "$N")" ans </dev/tty || ans=n
+  if [[ "$ans" == [yYдД]* ]]; then
+    bash "$SRC/bin/vendetta-drivers" fortnite || warn "Fortnite: повтори в ✝ Hub → 🎮 Игры и драйверы"
+  else
+    log "Fortnite можно подготовить позже: ✝ Hub → 🎮 → «Подготовить к Fortnite»"
+  fi
+fi
+
 # 🖱 mouse, touchpad & cursor (your settings from ✝ Hub → ⚙ are kept; first time: the defaults)
 if ((!DRY)); then
   python3 "$BIN/vendetta-mouse" apply >/dev/null 2>&1 && ok "Мышь и курсор настроены" || warn "Курсор: открой ✝ Hub → ⚙ Настройки системы"

@@ -9,6 +9,10 @@
 #   vendetta-drivers check              exit 0 if the graphics driver is in place (check-all: everything)
 #   vendetta-drivers status             what is detected / installed (for the Hub window)
 #   vendetta-drivers firstboot          at the first login: no driver yet → a terminal opens and installs it
+#   vendetta-drivers fortnite           Fortnite (Easy Anti-Cheat Linux v2): signed EAC kernel, Secure Boot keys,
+#                                       Epic Games Launcher — CachyOS's eac-setup does the boot part
+#   vendetta-drivers fortnite-status    every anti-cheat condition: ✔ / ✖ (no password needed)
+#   vendetta-drivers fortnite-boot      restart once into the game kernel (the next boot is normal again)
 #
 # Run as your normal user: sudo asks for the password itself.
 # shellcheck disable=SC2046  # package lists are split into words on purpose
@@ -16,7 +20,7 @@ set -euo pipefail
 
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
 ST="$CFG/furry-niri"
-G=$'\e[1;32m'; R=$'\e[1;31m'; W=$'\e[1;37m'; N=$'\e[0m'
+G=$'\e[1;32m'; R=$'\e[1;31m'; Y=$'\e[1;33m'; W=$'\e[1;37m'; N=$'\e[0m'
 log()  { printf '%s[ ✝ ]%s %s\n' "$G" "$N" "$*"; }
 ok()   { printf '%s[ OK ]%s %s\n' "$G" "$N" "$*"; }
 warn() { printf '%s[ !! ]%s %s\n' "$R" "$N" "$*"; }
@@ -275,11 +279,114 @@ cmd_all() {
   fi
 }
 
+# ── Fortnite: Easy Anti-Cheat Linux v2 ──────────────────────────────────────
+# EAC v2 checks how the PC booted: Secure Boot with known keys, TPM 2.0 + measured boot, a signed kernel and
+# modules, IOMMU, kernel lockdown (integrity), kexec off, the BPF LSM. CachyOS ships a signed kernel for it
+# (linux-cachyos-eac, its own boot entry) and `eac-setup` / `eac-status`.
+EFIVARS=/sys/firmware/efi/efivars
+efi_flag() { local f="$EFIVARS/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+             [[ -r "$f" ]] && [[ "$(od -An -t u1 -j4 -N1 "$f" 2>/dev/null | tr -d ' ')" == 1 ]]; }
+eac_kernel_running() { [[ "$(uname -r)" == *-eac* ]]; }
+epic_installed() { has epic-games-launcher-bin || has epic-games-launcher || command -v epic-games-launcher >/dev/null 2>&1; }
+
+eac_checks() {  # key|ok|text
+  local v
+  if eac_kernel_running; then echo "kernel|1|игровое ядро запущено ($(uname -r))"
+  elif has linux-cachyos-eac; then echo "kernel|0|игровое ядро установлено, но сейчас запущено обычное — «Перезагрузиться в игровое ядро»"
+  else echo "kernel|0|нет игрового ядра linux-cachyos-eac"; fi
+  if efi_flag SecureBoot; then echo "secureboot|1|Secure Boot включён"
+  elif [[ ! -d /sys/firmware/efi ]]; then echo "secureboot|0|компьютер загружен не в режиме UEFI — Secure Boot невозможен"
+  elif efi_flag SetupMode; then echo "secureboot|0|Secure Boot в режиме Setup Mode — запусти «Подготовить», потом включи Secure Boot в BIOS"
+  else echo "secureboot|0|Secure Boot выключен — включается в BIOS"; fi
+  if [[ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" == 2 ]]; then echo "tpm|1|TPM 2.0 есть"
+  else echo "tpm|0|TPM 2.0 не найден — включи его в BIOS (fTPM / PTT / Security Device)"; fi
+  if [[ -n "$(ls -A /sys/class/iommu 2>/dev/null)" ]]; then echo "iommu|1|IOMMU включён"
+  else echo "iommu|0|IOMMU выключен — включи в BIOS (AMD-Vi / SVM / VT-d)"; fi
+  v="$(cat /sys/kernel/security/lockdown 2>/dev/null || true)"
+  if [[ "$v" == *"[integrity]"* || "$v" == *"[confidentiality]"* ]]; then echo "lockdown|1|защита ядра (lockdown) включена"
+  else echo "lockdown|0|защита ядра (lockdown) выключена — включается в игровом ядре"; fi
+  if [[ "$(cat /proc/sys/kernel/kexec_load_disabled 2>/dev/null)" == 1 ]]; then echo "kexec|1|kexec отключён"
+  else echo "kexec|0|kexec не отключён — отключается в игровом ядре"; fi
+  if grep -qw bpf /sys/kernel/security/lsm 2>/dev/null; then echo "bpf|1|BPF LSM работает"
+  else echo "bpf|0|BPF LSM не загружен — есть в игровом ядре"; fi
+  if epic_installed; then echo "epic|1|Epic Games Launcher установлен"
+  else echo "epic|0|нет Epic Games Launcher"; fi
+}
+
+cmd_fortnite_status() {
+  local k st txt bad=0
+  printf '%sFortnite (Easy Anti-Cheat Linux v2):%s\n' "$W" "$N"
+  while IFS='|' read -r k st txt; do
+    if [[ "$st" == 1 ]]; then printf '  %s✔%s %s\n' "$G" "$N" "$txt"; else printf '  %s✖%s %s\n' "$R" "$N" "$txt"; bad=1; fi
+  done < <(eac_checks)
+  if ((bad == 0)); then printf '\n%sВсё готово — запускай Fortnite из Epic Games Launcher.%s\n' "$G" "$N"; fi
+  return $bad
+}
+
+cmd_fortnite() {
+  printf '%s✚ Vendetta OS · подготовка к Fortnite (Easy Anti-Cheat Linux v2) ✚%s\n\n' "$R" "$N"
+  if ! command -v eac-setup >/dev/null && ! pacman -Si linux-cachyos-eac >/dev/null 2>&1; then
+    warn "Нужен CachyOS: только у него есть подписанное игровое ядро для античита (linux-cachyos-eac)."
+    warn "На другом Arch античит Fortnite не пропустит систему."
+    return 1
+  fi
+  if [[ ! -d /sys/firmware/efi ]]; then
+    warn "Компьютер загружен в режиме Legacy/CSM, а не UEFI — Secure Boot невозможен. Нужна установка в режиме UEFI."
+    return 1
+  fi
+  printf '%sВажно:%s если на компьютере есть Windows с BitLocker — приготовь ключ восстановления BitLocker;\n' "$Y" "$N"
+  printf 'если диск зашифрован через TPM — пароль LUKS. Ключи Secure Boot меняются, TPM это заметит.\n\n'
+  log "Обновляю систему (eac-setup должен быть свежим)…"
+  sudo pacman -Syu --noconfirm || warn "Обновление не прошло — продолжаю"
+  pac_each cachyos-settings || true
+  if command -v eac-setup >/dev/null; then
+    log "Настройка CachyOS: ключ Secure Boot, игровое ядро, подпись загрузчика, пункт меню EAC…"
+    sudo eac-setup || warn "eac-setup закончил с ошибкой — посмотри сообщения выше"
+  else
+    warn "eac-setup не найден после обновления (пакет cachyos-settings?). Ставлю ядро вручную."
+    pac_each linux-cachyos-eac || true
+  fi
+  # NVIDIA: signed modules for the game kernel
+  if vendors | grep -q nvidia; then
+    log "NVIDIA: подписанные модули для игрового ядра…"
+    sudo chwd -a -f || true
+  fi
+  if ! epic_installed; then
+    log "Epic Games Launcher (из AUR)…"
+    pac_each epic-games-launcher-bin || warn "Лаунчер не поставился — скачай .deb с launcher.epicgames.com или попробуй позже"
+  fi
+  echo
+  cmd_fortnite_status || true
+  echo
+  if ! efi_flag SecureBoot; then
+    printf '%sОсталось в BIOS (Del / F2 при включении):%s\n' "$W" "$N"
+    printf '  1. Security → Secure Boot → Enabled (если спрашивает режим — «Custom» / «Setup Mode» не трогай после eac-setup)\n'
+    printf '  2. Security → TPM / fTPM (AMD) / PTT (Intel) → Enabled\n'
+    printf '  3. Advanced → CPU → SVM + IOMMU (AMD) / VT-d (Intel) → Enabled\n'
+    printf '  Сохрани и перезагрузись, потом: ✝ Hub → 🎮 → «Перезагрузиться в игровое ядро».\n'
+  elif ! eac_kernel_running; then
+    printf 'Дальше: ✝ Hub → 🎮 → «Перезагрузиться в игровое ядро» (или: vendetta-drivers fortnite-boot).\n'
+  fi
+}
+
+cmd_fortnite_boot() {
+  if eac_kernel_running; then ok "Игровое ядро уже запущено"; return 0; fi
+  command -v eac-setup >/dev/null || { warn "Сначала «Подготовить к Fortnite» (нет eac-setup)"; return 1; }
+  sudo eac-setup boot || { warn "Не получилось выбрать игровое ядро"; return 1; }
+  printf '%sСледующая загрузка — в игровое ядро (один раз). Потом снова обычное.%s\n' "$W" "$N"
+  local a
+  read -rp "Перезагрузить сейчас? [y/N] " a </dev/tty || a=n
+  [[ "$a" == [yYдД]* ]] && systemctl reboot
+  return 0
+}
+
 cmd_status() {
   echo "cachyos=$(cachyos && echo 1 || echo 0)"
   echo "multilib=$(multilib_on && echo 1 || echo 0)"
   echo "driver=$(check && echo 1 || echo 0)"
   parts | sed 's/^/part=/'
+  eac_checks | sed 's/^/eac=/'
+  echo "eac_tool=$(command -v eac-setup >/dev/null && echo 1 || echo 0)"
   vendors | sed 's/^/vendor=/'
   gpus | sed 's/^/gpu=/'
 }
@@ -313,5 +420,8 @@ case "${1:-}" in
   check)     check ;;
   status)    cmd_status ;;
   firstboot) cmd_firstboot ;;
-  *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  fortnite)  cmd_fortnite ;;
+  fortnite-status) cmd_fortnite_status ;;
+  fortnite-boot)   cmd_fortnite_boot ;;
+  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

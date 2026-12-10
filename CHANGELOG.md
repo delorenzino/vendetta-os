@@ -24,7 +24,8 @@ curl -fsSL https://raw.githubusercontent.com/delorenzino/vendetta-os/main/bootst
 - Все драйверы одной кнопкой: видеокарта (AMD / Intel / NVIDIA, на CachyOS через chwd), звук, Wi-Fi (включая Broadcom), Bluetooth, прошивки, микрокод процессора. Статус ✔ / ✖ по каждому.
 - Ставятся при установке, а если не вышло — сами при первом входе.
 - Steam, Lutris, Heroic, GameMode, MangoHud, Gamescope, Wine, GOverlay — галочками. Multilib включается сам; на CachyOS — его игровой набор с Proton-CachyOS.
-- `vendetta-drivers all | games …`
+- 🎯 **Fortnite** (Easy Anti-Cheat Linux v2): проверка всех условий античита, «Подготовить к Fortnite» (eac-setup CachyOS: ключ Secure Boot, подписанное игровое ядро, загрузчик; Epic Games Launcher), «Перезагрузиться в игровое ядро». Установщик спрашивает об этом сам.
+- `vendetta-drivers all | games … | fortnite | fortnite-status | fortnite-boot`
 
 ### 🖱 Мышь и действия (✝ Hub → 🖱)
 - Курсор: любая тема — установленные, **скачать из интернета** (Bibata, Google Dot, Fuchsia, Phinger, Catppuccin) или из архива.

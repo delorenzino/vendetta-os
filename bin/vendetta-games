@@ -36,7 +36,7 @@ def installed_set():
 
 
 def status():
-    st = {"gpu": [], "vendor": [], "part": []}
+    st = {"gpu": [], "vendor": [], "part": [], "eac": []}
     try:
         out = subprocess.run(["bash", TOOL, "status"], capture_output=True, text=True, timeout=15).stdout
     except (OSError, subprocess.SubprocessError):
@@ -44,7 +44,7 @@ def status():
     for line in out.splitlines():
         if "=" in line:
             k, v = line.split("=", 1)
-            if k in ("gpu", "vendor", "part"):
+            if k in ("gpu", "vendor", "part", "eac"):
                 st[k].append(v)
             else:
                 st[k] = v
@@ -126,6 +126,7 @@ def gui():
         head.append(Gtk.Label(label="все драйверы и всё для игр — из интернета, в один клик", xalign=0,
                               hexpand=True, valign=Gtk.Align.CENTER, css_classes=["sub"]))
         root.append(head)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_end=10)
 
         # ── drivers: graphics, sound, network, Bluetooth, CPU ──
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["card"])
@@ -148,7 +149,38 @@ def gui():
             rows[key] = (mark, txt)
         extra_lbl = Gtk.Label(xalign=0, wrap=True, css_classes=["foot"])
         card.append(extra_lbl)
-        root.append(card)
+        content.append(card)
+
+        # ── Fortnite: Easy Anti-Cheat Linux v2 ──
+        fn = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["card"])
+        ftop = Gtk.Box(spacing=10)
+        ftop.append(Gtk.Label(label="🎯  Fortnite — античит Easy Anti-Cheat", xalign=0, hexpand=True,
+                              css_classes=["section"]))
+        boot_btn = Gtk.Button(label="🔁  Перезагрузиться в игровое ядро", css_classes=["mode"], visible=False)
+        prep_btn = Gtk.Button(label="⬇  Подготовить к Fortnite", css_classes=["mode", "on"])
+        ftop.append(boot_btn)
+        ftop.append(prep_btn)
+        fn.append(ftop)
+        fgrid = Gtk.Grid(column_spacing=10, row_spacing=3)
+        frows = {}
+        for i, (key, title_) in enumerate((("kernel", "Игровое ядро"), ("secureboot", "Secure Boot"), ("tpm", "TPM 2.0"),
+                                           ("iommu", "IOMMU"), ("lockdown", "Защита ядра"), ("kexec", "kexec выкл."),
+                                           ("bpf", "BPF LSM"), ("epic", "Epic Launcher"))):
+            col, row_ = (i % 2) * 3, i // 2
+            mark = Gtk.Label(label="…", width_chars=2)
+            name = Gtk.Label(label=title_, xalign=0, width_chars=13, css_classes=["name"])
+            txt = Gtk.Label(xalign=0, wrap=True, hexpand=True, max_width_chars=34, css_classes=["sub", "small"])
+            fgrid.attach(mark, col, row_, 1, 1)
+            fgrid.attach(name, col + 1, row_, 1, 1)
+            fgrid.attach(txt, col + 2, row_, 1, 1)
+            frows[key] = (mark, txt)
+        fn.append(fgrid)
+        fn_note = Gtk.Label(xalign=0, wrap=True, css_classes=["foot"],
+                            label="Fortnite на Linux (бета) требует Secure Boot, TPM 2.0 и подписанное ядро. «Подготовить» "
+                                  "делает всё через eac-setup CachyOS и ставит Epic Games Launcher; Secure Boot / TPM / IOMMU "
+                                  "включаются в BIOS. Обычное ядро остаётся — в игровое загружаешься, когда хочешь играть.")
+        fn.append(fn_note)
+        content.append(fn)
 
         # ── games ──
         row = Gtk.Box(spacing=12)
@@ -156,7 +188,7 @@ def gui():
                              css_classes=["section"]))
         all_btn = Gtk.Button(label="Отметить всё", css_classes=["mode"])
         row.append(all_btn)
-        root.append(row)
+        content.append(row)
         grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=4, min_children_per_line=2,
                            column_spacing=12, row_spacing=12, homogeneous=True)
         checks, states = {}, {}
@@ -173,8 +205,9 @@ def gui():
             box.append(stl)
             grid.append(box)
             checks[gid], states[gid] = cb, stl
+        content.append(grid)
         sc = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        sc.set_child(grid)
+        sc.set_child(content)
         root.append(sc)
 
         bar = Gtk.Box(spacing=10)
@@ -206,6 +239,22 @@ def gui():
             good = all(v[0] for v in parts.values()) and bool(parts)
             drv_btn.set_label("🔄  Проверить и доустановить" if good else "⬇  Установить все драйверы")
             (drv_btn.remove_css_class if good else drv_btn.add_css_class)("on")
+            eac = {}
+            for line in st.get("eac", []):
+                k, ok_, txt = (line.split("|", 2) + ["", ""])[:3]
+                eac[k] = (ok_ == "1", txt)
+            for k, (mark, txt) in frows.items():
+                ok_, t = eac.get(k, (False, "не удалось проверить"))
+                mark.set_label("✔" if ok_ else "✖")
+                for c in ("good", "bad"):
+                    mark.remove_css_class(c)
+                mark.add_css_class("good" if ok_ else "bad")
+                txt.set_label(t)
+            ready = bool(eac) and all(v[0] for v in eac.values())
+            prep_btn.set_label("✔  Всё готово" if ready else "⬇  Подготовить к Fortnite")
+            (prep_btn.remove_css_class if ready else prep_btn.add_css_class)("on")
+            kern = eac.get("kernel", (False, ""))
+            boot_btn.set_visible(not kern[0] and "установлено" in kern[1])
             notes = []
             if st.get("cachyos") == "1":
                 notes.append("CachyOS: драйвер подбирает chwd, игры — набор CachyOS (Proton-CachyOS)")
@@ -249,6 +298,18 @@ def gui():
                 if cb.get_sensitive():
                     cb.set_active(True)
 
+        def prep_fortnite(*_):
+            if terminal([TOOL, "fortnite"], "Vendetta OS — Fortnite"):
+                msg.set_label("Подготовка к Fortnite: следуй терминалу (пароль, потом шаги в BIOS)")
+            else:
+                msg.set_label("Нет терминала: запусти  vendetta-drivers fortnite")
+
+        def boot_game(*_):
+            if terminal([TOOL, "fortnite-boot"], "Vendetta OS — игровое ядро"):
+                msg.set_label("Перезагрузка в игровое ядро — подтверди в терминале")
+
+        prep_btn.connect("clicked", prep_fortnite)
+        boot_btn.connect("clicked", boot_game)
         drv_btn.connect("clicked", install_driver)
         go.connect("clicked", install_games)
         all_btn.connect("clicked", mark_all)

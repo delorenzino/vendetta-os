@@ -64,6 +64,7 @@ curl -fsSL https://raw.githubusercontent.com/delorenzino/vendetta-os/main/bootst
 
 - **Все драйверы** — видеокарта, звук (PipeWire, прошивки звука ноутбуков), сеть и Wi-Fi (включая Broadcom), Bluetooth, прошивки, микрокод процессора — ставятся сами: при установке Vendetta OS, а если что-то не вышло — при **первом входе** откроется терминал и доставит (спросит пароль). В Hub видно, что на месте (✔ / ✖), и есть кнопка «Установить все драйверы». На CachyOS видеодрайвер подбирает `chwd`, на Arch — пакеты под твою карту (AMD / Intel / NVIDIA, включая старые GTX 9xx–10xx).
 - **Для игр** — отметь галочками и нажми «Установить»: Steam (+ Proton), Lutris, Heroic (Epic / GOG / Amazon), GameMode, MangoHud, Gamescope, Wine, GOverlay. 32-битные библиотеки (multilib) включаются сами. На CachyOS — его собственный игровой набор с Proton-CachyOS.
+- **🎯 Fortnite** (бета на Linux, античит Easy Anti-Cheat v2): блок в окне 🎮 проверяет все условия — игровое ядро, Secure Boot, TPM 2.0, IOMMU, защита ядра, kexec, BPF LSM, Epic Games Launcher (✔ / ✖). «Подготовить к Fortnite» делает всё через `eac-setup` CachyOS и ставит Epic Games Launcher; Secure Boot / TPM / IOMMU включаются в BIOS (подскажет как). «Перезагрузиться в игровое ядро» — один раз, обычное ядро остаётся. Только CachyOS (подписанное ядро `linux-cachyos-eac`).
 - Из терминала: `vendetta-drivers all` (все драйверы), `vendetta-drivers games steam lutris`, проверка системы — `vendetta-doctor`.
 
 ## 🧹 Удалить KDE Plasma
