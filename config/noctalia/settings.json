@@ -933,7 +933,7 @@
         "translucentWidgets": true
     },
     "wallpaper": {
-        "automationEnabled": true,
+        "automationEnabled": false,
         "directory": "@HOME@/Pictures/Wallpapers/Furry",
         "enableMultiMonitorDirectories": false,
         "enabled": true,

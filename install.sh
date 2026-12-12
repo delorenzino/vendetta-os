@@ -435,14 +435,6 @@ else
   DEFAULT_WALL="$WALL_DIR/01-twilight-furry-street.png"
 fi
 if ((!DRY)); then
-  # 🔄 wallpaper rotation every 10 min: on, unless THIS PC plays a live video wallpaper (it would change colors under it)
-  python3 - "$CFG/noctalia/settings.json" "$([[ -f "$STATE_DIR/live" ]] && echo false || echo true)" <<'PYTHON' || true
-import json, sys
-p, on = sys.argv[1], sys.argv[2] == "true"
-d = json.load(open(p, encoding="utf-8"))
-d.setdefault("wallpaper", {})["automationEnabled"] = on
-open(p, "w", encoding="utf-8").write(json.dumps(d, indent=4, ensure_ascii=False) + "\n")
-PYTHON
   mkdir -p "$STATE_DIR"; echo "$SKIN" > "$STATE_DIR/skin"
 fi
 # ── same look as the rice owner: wallpaper + color style (state/current.env) ──

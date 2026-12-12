@@ -43,6 +43,14 @@ curl -fsSL https://raw.githubusercontent.com/delorenzino/vendetta-os/main/bootst
 curl -fsSL https://raw.githubusercontent.com/delorenzino/vendetta-os/main/bootstrap.sh | bash -s -- --update
 ```
 
+Хочешь **с нуля, ровно как у автора** — старая версия и все её настройки (niri, панель, терминалы, скрипты) уезжают в папку `~/vendetta-old-ДАТА` (ничего не пропадает, обои не трогаются), потом ставится свежая:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/delorenzino/vendetta-os/main/bootstrap.sh | bash -s -- --clean
+```
+
+После установки перезайди в систему. Город погоды задай в ✝ Hub → Погода.
+
 **Что нового в 2.1** — панель и меню на Quickshell (своя доработанная Noctalia), размытие за панелями, новый ✝ Hub с разделами и своими иконками, рабочая кнопка «свернуть» в заголовках окон. **В 2.0** — свой экран входа, работа без KDE Plasma, все драйверы и игры в один клик, мышь и курсор. Подробно: [CHANGELOG.md](CHANGELOG.md).
 
 ## 🧱 На чистую систему — без KDE и вообще без рабочего стола

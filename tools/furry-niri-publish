@@ -56,7 +56,6 @@ d.get("general", {})["avatarImage"] = ""            # your avatar picture
 d.get("location", {}).pop("name", None)              # your weather city
 for m in d.get("desktopWidgets", {}).get("monitorWidgets", []):
     m["name"] = "@OUTPUT@"                           # install.sh puts the friend's monitor in
-d.setdefault("wallpaper", {})["automationEnabled"] = True  # install.sh decides per PC
 open(p, "w", encoding="utf-8").write(json.dumps(d, indent=4, ensure_ascii=False) + "\n")
 PY2
 
