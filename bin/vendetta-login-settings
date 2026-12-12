@@ -157,7 +157,7 @@ def system_background():
             wall = ""
     if not os.path.isfile(wall):
         try:
-            wall = subprocess.run(["noctalia", "msg", "wallpaper-get"], capture_output=True, text=True,
+            wall = subprocess.run([os.path.expanduser("~/.local/bin/noctalia"), "msg", "wallpaper-get"], capture_output=True, text=True,
                                   timeout=3).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             wall = ""
@@ -193,6 +193,59 @@ def signature(p):
         return ""
 
 
+BOOT = "boot.png"  # the background exactly as the login screen shows it, drawn by swaybg from the first frame
+
+
+def render_boot(t):
+    """Pre-render the login background (picture + blur + dim) so it is on screen before the greeter starts."""
+    dst = os.path.join(THEME_DIR, BOOT)
+    try:
+        import gi
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+        mode = t["bg_mode"]
+        bg = t.get("bg") or ""
+        if mode == "system":
+            mode = "video" if is_video(bg) else "image"
+        still = bg if mode == "image" else t.get("poster") or "" if mode == "video" else ""
+        if still and os.path.isfile(still):
+            pb = GdkPixbuf.Pixbuf.new_from_file(still)
+            pb = pb.apply_embedded_orientation() or pb
+            w, h = pb.get_width(), pb.get_height()
+            if w > 2560:
+                pb = pb.scale_simple(2560, max(1, h * 2560 // w), GdkPixbuf.InterpType.BILINEAR)
+                w, h = pb.get_width(), pb.get_height()
+            blur = int(t.get("blur", 0) or 0)
+            if blur > 0:  # same cheap blur as the greeter
+                k = 1 + blur / 100.0 * 30
+                for _ in range(2):
+                    small = pb.scale_simple(max(2, int(w / k)), max(2, int(h / k)), GdkPixbuf.InterpType.BILINEAR)
+                    pb = small.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+            if pb.get_has_alpha():
+                pb = pb.add_alpha(False, 0, 0, 0)
+        else:  # plain color / gradient: one color is close enough for the first frame
+            w, h = 64, 36
+            c = str(t.get("color1") or "#050508").lstrip("#")
+            pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, w, h)
+            pb.fill((int(c[:6], 16) << 8) | 0xFF if len(c) >= 6 else 0x050508FF)
+        # the greeter's dark shade: dim*0.8 at the top → dim at 55 % → dim+0.3 at the bottom
+        dim = max(0, min(90, int(t.get("dim", 35) or 0))) / 100.0
+        if dim > 0:
+            black = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, pb.get_has_alpha(), 8, w, 1)
+            black.fill(0x000000FF)
+            for y in range(h):
+                f = y / max(1, h - 1)
+                a = (dim * 0.8 + (dim - dim * 0.8) * f / 0.55) if f <= 0.55 else \
+                    (dim + (min(0.95, dim + 0.3) - dim) * (f - 0.55) / 0.45)
+                black.composite(pb, 0, y, w, 1, 0, y, 1, 1, GdkPixbuf.InterpType.NEAREST, int(255 * a))
+        tmp = dst + ".part"
+        pb.savev(tmp, "png", ["compression"], ["1"])
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dst)
+    except Exception as e:  # no GdkPixbuf / broken picture: the login screen just starts without it
+        print("vendetta-login-settings: boot background:", e, file=sys.stderr)
+
+
 def save(t):
     """Write the theme: files are copied into the theme folder, theme.json keeps only their names."""
     t = dict(t)
@@ -226,7 +279,8 @@ def save(t):
     os.chmod(tmp, 0o644)
     os.replace(tmp, THEME)
     # files nothing points to any more
-    keep = {os.path.basename(THEME)} | {out[k] for k in ("bg", "poster", "logo_file") if out[k]}
+    render_boot(t)
+    keep = {os.path.basename(THEME), BOOT} | {out[k] for k in ("bg", "poster", "logo_file") if out[k]}
     for f in os.listdir(THEME_DIR):
         if f not in keep and not f.endswith(".part"):
             try:
@@ -241,7 +295,8 @@ def sync():
     if not writable():
         return 0
     t = load()
-    if t["bg_mode"] != "system" and t["accent_mode"] != "system" and os.path.isfile(THEME):
+    if t["bg_mode"] != "system" and t["accent_mode"] != "system" and os.path.isfile(THEME) \
+            and os.path.isfile(os.path.join(THEME_DIR, BOOT)):
         return 0
     try:
         save(t)
@@ -327,6 +382,8 @@ def gui():
     gi.require_version("PangoCairo", "1.0")
     gi.require_version("Pango", "1.0")
     from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, PangoCairo
+    __import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").path.realpath(__file__)))
+    import vendetta_ui as _vui; _vui.install()
 
     t = load()
     if t["bg_mode"] == "system":

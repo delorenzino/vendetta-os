@@ -40,6 +40,8 @@ window-rule {
     match app-id=r#"^org\.vinegarhq\.(Sober|Vinegar)$"#
     match app-id=r#"^[Rr]oblox"#
     match title=r#"(?i)(roblox|studstrap|\bsober\b)"#
+    // Fortnite (Epic / Proton)
+    match app-id=r#"(?i)^fortniteclient"#
     geometry-corner-radius 0
     clip-to-geometry false
     background-effect {
@@ -123,15 +125,11 @@ window-rule {
 layer-rule {
     match namespace="^noctalia-wallpaper"
     match namespace="^mpvpaper$"
+    match namespace="^wallpaper$"  // swaybg at startup
     place-within-backdrop true
 }
 
-layer-rule {
-    match namespace="^noctalia-(bar-[^\"]+|dock|panel|attached-panel)$"  // not osd / notification: their surface is bigger than the card -> a dark box
-    background-effect {
-        xray true   // ⚡ blurred wallpaper is cached: no re-blur every frame
-    }
-}
+// (Noctalia v5 bar xray rule removed for Noctalia on Quickshell)
 
 // 🪟 Frosted-glass blur on desktop widget cards (cached xray blur = low GPU load, matches background_radius = 22.0)
 layer-rule {
@@ -201,4 +199,20 @@ window-rule {
     open-floating true
     default-column-width { fixed 660; }
     default-window-height { fixed 500; }
+}
+
+// ✝ own intro video (furry-niri-intro): fullscreen and focused at once
+window-rule {
+    match app-id="^vendetta-intro$"
+    open-fullscreen true
+    open-focused true
+}
+
+// ✝ Noctalia panels open: frost the real windows behind (not just the wallpaper) — windows stay visible
+layer-rule {
+    match namespace="^noctalia-background-"
+    background-effect {
+        blur true
+        xray false
+    }
 }

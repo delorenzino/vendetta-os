@@ -375,8 +375,8 @@ def write(enabled, just=None, title=None, quiet=False):
     cleaner = os.path.join(os.path.dirname(os.path.realpath(__file__)), "furry-niri-state-clean")
     if os.access(cleaner, os.X_OK):
         run(cleaner, "bar", "widget")
-    if run("pgrep", "-x", "noctalia"):
-        run("noctalia", "msg", "config-reload")
+    if run("pgrep", "-f", "noctalia-shell"):
+        run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "config-reload")
     return True
 
 
@@ -397,7 +397,7 @@ def weather_cmd(*args):
 
 
 def desk_edit():
-    run("noctalia", "msg", "desktop-widgets-toggle-edit")
+    run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "desktop-widgets-toggle-edit")
     notify("🖐 Режим редактирования виджетов",
            "Перетаскивай карточки, меняй размер за край, открой настройки карточки для стиля. Выйти: снова 🖐 / ПКМ по 🧩 / Mod+Ctrl+E")
 
@@ -555,8 +555,8 @@ def write_desk_widgets(widget_ids, overrides=None, preset_name=None, quiet=False
     cleaner = os.path.join(os.path.dirname(os.path.realpath(__file__)), "furry-niri-state-clean")
     if os.access(cleaner, os.X_OK):
         run(cleaner, "desktop_widgets")
-    if run("pgrep", "-x", "noctalia"):
-        run("noctalia", "msg", "config-reload")
+    if run("pgrep", "-f", "noctalia-shell"):
+        run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "config-reload")
     if not quiet:
         n = len(order_ids)
         notify("✝ Виджеты рабочего стола обновлены",
@@ -623,7 +623,7 @@ def desktop_menu():
     if ch.startswith("🖐"):
         return desk_edit()
     if ch.startswith("👁"):
-        return run("noctalia", "msg", "desktop-widgets-toggle")
+        return run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "desktop-widgets-toggle")
     for key, label, _, _ in DESK_VARIANTS:
         if ch == label:
             apply_preset(key)
@@ -676,6 +676,8 @@ def pick_window():
         import gi
         gi.require_version("Gtk", "4.0")
         from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
+        __import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").path.realpath(__file__)))
+        import vendetta_ui as _vui; _vui.install()
     except (ImportError, ValueError):
         return desktop_menu()
     W, H = 352, 198
@@ -824,8 +826,8 @@ def single_menu():
 
 
 def menu(items, prompt):
-    if run("pgrep", "-x", "noctalia"):
-        return run("noctalia", "dmenu", "-p", prompt, inp="\n".join(items))
+    if run("pgrep", "-f", "noctalia-shell"):
+        return run(os.path.expanduser("~/.local/bin/noctalia"), "dmenu", "-p", prompt, inp="\n".join(items))
     return run("fuzzel", "--dmenu", "-p", prompt + ": ", inp="\n".join(items))
 
 
@@ -864,7 +866,7 @@ def main_menu():
     if ch.startswith("🖐"):
         return desk_edit()
     if ch.startswith("👁"):
-        return run("noctalia", "msg", "desktop-widgets-toggle")
+        return run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "desktop-widgets-toggle")
     if "🪟" in ch:
         return write(on, title=not title_on)
     if ch.startswith("⚡"):

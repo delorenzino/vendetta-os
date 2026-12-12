@@ -9,6 +9,8 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GLib, Gtk
+__import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").path.realpath(__file__)))
+import vendetta_ui as _vui; _vui.install()
 
 
 track_arg = sys.argv[1] if len(sys.argv) > 1 else "Off"

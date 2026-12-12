@@ -58,7 +58,7 @@ def pick():
     if live and live != "shuffle" and os.path.exists(video):
         run(os.path.join(BIN, "furry-niri-live"), video)
     else:
-        run("noctalia", "msg", "wallpaper-set", path)
+        run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "wallpaper-set", path)
     open(DAY, "w").write(today.isoformat() + "\n")
     notify("📅 Обои дня", stem.lstrip("0123456789-").replace("-", " "))
 
@@ -87,7 +87,7 @@ def main():
         except OSError:
             pass
         for _ in range(30):  # wait for Noctalia
-            if run("pgrep", "-x", "noctalia"):
+            if run("pgrep", "-f", "noctalia-shell"):
                 break
             time.sleep(1)
         time.sleep(4)

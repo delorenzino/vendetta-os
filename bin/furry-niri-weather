@@ -41,45 +41,41 @@ def toml_str(v):
 
 
 def set_keys(section, values):
-    """Set keys inside [section] of config.toml (creates the section if needed)."""
-    s = open(TOML).read()
-    m = re.search(rf"(?ms)^\[{re.escape(section)}\][ \t]*\n(.*?)(?=^\[|\Z)", s)
-    if not m:
-        s = s.rstrip("\n") + f"\n\n[{section}]\n"
-        m = re.search(rf"(?ms)^\[{re.escape(section)}\][ \t]*\n(.*?)(?=^\[|\Z)", s)
-    body = m.group(1)
+    """Noctalia on Quickshell: city / units live in ~/.config/noctalia/settings.json ("location")."""
+    p = os.path.join(CFG, "noctalia", "settings.json")
+    d = json.load(open(p))
+    loc = d.setdefault("location", {})
     for k, v in values.items():
-        line = f"{k} = {toml_str(v)}"
-        if re.search(rf"(?m)^{re.escape(k)}\s*=", body):
-            body = re.sub(rf"(?m)^{re.escape(k)}\s*=.*$", lambda _, line=line: line, body, count=1)
-        else:
-            body = line + "\n" + body
-    if not body.endswith("\n\n") and m.end(1) < len(s):
-        body = body.rstrip("\n") + "\n\n"
-    open(TOML, "w").write(s[: m.start(1)] + body + s[m.end(1):])
+        if (section, k) == ("location", "address"):
+            loc["name"] = v
+        elif (section, k) == ("location", "auto_locate"):
+            loc["autoLocate"] = bool(v)
+        elif (section, k) == ("weather", "unit"):
+            loc["useFahrenheit"] = v == "imperial"
+    json.dump(d, open(p + ".tmp", "w"), indent=2, ensure_ascii=False)
+    os.replace(p + ".tmp", p)
 
 
 def get_key(section, key, default=""):
     try:
-        s = open(TOML).read()
-    except OSError:
+        loc = json.load(open(os.path.join(CFG, "noctalia", "settings.json"))).get("location", {})
+    except (OSError, ValueError):
         return default
-    m = re.search(rf"(?ms)^\[{re.escape(section)}\][ \t]*\n(.*?)(?=^\[|\Z)", s)
-    if m:
-        k = re.search(rf'(?m)^{re.escape(key)}\s*=\s*"?([^"\n]*)"?', m.group(1))
-        if k:
-            return k.group(1).strip()
+    if (section, key) == ("location", "address"):
+        return loc.get("name") or default
+    if (section, key) == ("location", "auto_locate"):
+        return "true" if loc.get("autoLocate") else "false"
+    if (section, key) == ("weather", "unit"):
+        return "imperial" if loc.get("useFahrenheit") else "metric"
     return default
 
 
 def reload():
-    if run("pgrep", "-x", "noctalia"):
-        run("noctalia", "msg", "config-reload")
+    pass  # Noctalia reloads settings.json by itself
 
 
 def widget_on():
-    w = os.path.join(os.path.dirname(os.path.realpath(__file__)), "furry-niri-widgets")
-    run(w if os.access(w, os.X_OK) else "furry-niri-widgets", "on", "weather")
+    pass  # weather is on the desktop / in the control center already
 
 
 def geocode(city):
@@ -152,8 +148,8 @@ def ask_city():
 
 
 def menu(items, prompt):
-    if run("pgrep", "-x", "noctalia"):
-        return run("noctalia", "dmenu", "-p", prompt, inp="\n".join(items))
+    if run("pgrep", "-f", "noctalia-shell"):
+        return run(os.path.expanduser("~/.local/bin/noctalia"), "dmenu", "-p", prompt, inp="\n".join(items))
     return run("fuzzel", "--dmenu", "-p", prompt + ": ", inp="\n".join(items))
 
 

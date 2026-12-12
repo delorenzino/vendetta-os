@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# ✝ Vendetta OS — makes the 🗕 "minimize" button in every window's title bar work in niri.
+#
+# niri has no minimize: it silently ignores the button and the app then freezes (it thinks
+# it's hidden and stops drawing). This builds your exact niri version with a tiny patch:
+# the button hands the window to furry-niri-min, which hides it (it stays on the taskbar);
+# a click on its taskbar icon brings it back onto the desktop / monitor you are on.
+#
+#   vendetta-niri-minimize            build + install (asks for your password once), then log out / in
+#   vendetta-niri-minimize status     is the patched niri in use?
+#   vendetta-niri-minimize remove     go back to the stock niri
+#
+# The patched niri goes to /usr/local/bin/niri (the package's /usr/bin/niri is left alone,
+# so pacman updates keep working; run this again after a niri update to re-patch).
+set -euo pipefail
+
+SRC="${XDG_CACHE_HOME:-$HOME/.cache}/vendetta-niri"
+DEST=/usr/local/bin/niri
+DROPIN="$HOME/.config/systemd/user/niri.service.d/vendetta-minimize.conf"
+MARK="Vendetta OS: minimize"
+
+say() { printf '\033[1;31m✝\033[0m %s\n' "$*"; }
+die() { say "$*"; exit 1; }
+
+status() {
+    if [[ -x $DEST ]] && grep -aq "furry-niri-min" "$DEST"; then
+        say "Патченый niri установлен: $DEST"
+    else
+        say "Патченый niri не установлен"
+    fi
+    if pgrep -x niri >/dev/null && [[ "$(readlink -f /proc/$(pgrep -xo niri)/exe 2>/dev/null)" == "$DEST" ]]; then
+        say "Сейчас работает патченый niri — кнопка «Свернуть» работает"
+    else
+        say "Сейчас работает обычный niri (перезайди в систему после установки)"
+    fi
+}
+
+remove() {
+    sudo rm -f "$DEST"
+    rm -f "$DROPIN"
+    systemctl --user daemon-reload 2>/dev/null || true
+    say "Убрано. Перезайди в систему — будет обычный niri."
+}
+
+patch_source() {
+    python3 - "$1" "$MARK" <<'PY'
+import re, sys
+root, mark = sys.argv[1], sys.argv[2]
+
+# 1) xdg-shell: the title bar 🗕 button (xdg_toplevel.set_minimized)
+p = f"{root}/src/handlers/xdg_shell.rs"
+s = open(p).read()
+if mark not in s:
+    anchor = re.search(r"impl XdgShellHandler for State \{\n", s)
+    assert anchor, "impl XdgShellHandler not found"
+    code = f'''    // {mark}: niri has no minimize of its own. Hand the window to furry-niri-min,
+    // which hides it on a "🗕" workspace; it stays on the taskbar and comes back on a click.
+    fn minimize_request(&mut self, surface: ToplevelSurface) {{
+        let Some((mapped, _)) = self.niri.layout.find_window_and_output(surface.wl_surface())
+        else {{
+            return;
+        }};
+        let id = mapped.id().get();
+        std::thread::spawn(move || {{
+            let _ = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("exec \\"$HOME/.local/bin/furry-niri-min\\" request {{id}}"))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }});
+    }}
+
+'''
+    s = s[:anchor.end()] + code + s[anchor.end():]
+    open(p, "w").write(s)
+
+print("patched")
+PY
+}
+
+fix_buttons() {
+    # an older furry-niri-min took 🗕 out of title bars: put it back, restart the helper with the new code
+    local cur
+    cur="$(gsettings get org.gnome.desktop.wm.preferences button-layout 2>/dev/null | tr -d "'")"
+    if [[ -n $cur && $cur != *minimize* ]]; then
+        gsettings set org.gnome.desktop.wm.preferences button-layout "icon:minimize,maximize,close"
+        say "Кнопка «Свернуть» возвращена в заголовки окон"
+    fi
+    pkill -f "furry-niri-min watch" 2>/dev/null || true
+    (setsid "$HOME/.local/bin/furry-niri-min" watch >/dev/null 2>&1 &)
+}
+
+build() {
+    fix_buttons
+    command -v niri >/dev/null || die "niri не найден"
+    local ver commit
+    ver="$(/usr/bin/niri --version 2>/dev/null || niri --version)"
+    say "Установленный niri: $ver"
+    commit="$(sed -n 's/.*(\([0-9a-f]\{7,\}\)).*/\1/p' <<<"$ver" | head -1)"
+    local tag="v$(awk '{print $2}' <<<"$ver")"
+
+    local need=()
+    command -v cargo >/dev/null || need+=(rust)
+    command -v clang >/dev/null || need+=(clang)
+    command -v git >/dev/null || need+=(git)
+    if ((${#need[@]})); then
+        say "Ставлю для сборки: ${need[*]}"
+        sudo pacman -S --needed --noconfirm "${need[@]}"
+    fi
+
+    if [[ ! -d $SRC/.git ]]; then
+        rm -rf "$SRC"
+        git clone https://github.com/niri-wm/niri.git "$SRC"
+    else
+        git -C "$SRC" fetch --tags origin
+    fi
+    git -C "$SRC" reset -q --hard
+    if [[ -n $commit ]] && git -C "$SRC" checkout -q "$commit" 2>/dev/null; then
+        say "Собираю ту же версию: $commit"
+    elif git -C "$SRC" checkout -q "$tag" 2>/dev/null; then
+        say "Собираю ту же версию: $tag"
+    else
+        git -C "$SRC" checkout -q origin/HEAD 2>/dev/null || git -C "$SRC" checkout -q main
+        say "Точную версию не нашёл, собираю свежий niri"
+    fi
+    patch_source "$SRC"
+
+    say "Собираю niri (5–15 минут, один раз)…"
+    (cd "$SRC" && cargo build --release --locked 2>&1 | tail -20) || true
+    [[ -x $SRC/target/release/niri ]] || (cd "$SRC" && cargo build --release)
+    "$SRC/target/release/niri" --version >/dev/null || die "Сборка не удалась"
+
+    say "Устанавливаю в $DEST (нужен пароль)"
+    sudo install -Dm755 "$SRC/target/release/niri" "$DEST"
+
+    # niri-session starts niri.service, which points at /usr/bin/niri: send it to ours
+    mkdir -p "$(dirname "$DROPIN")"
+    printf '# %s — patched niri with a working minimize button (vendetta-niri-minimize)\n[Service]\nExecStart=\nExecStart=%s --session\n' "$MARK" "$DEST" >"$DROPIN"
+    systemctl --user daemon-reload 2>/dev/null || true
+
+    say "Готово! Выйди из системы и зайди снова — кнопка «Свернуть» заработает во всех программах."
+}
+
+case "${1:-}" in
+    status) status ;;
+    buttons) fix_buttons ;;
+    remove) remove ;;
+    ""|install) build ;;
+    *) sed -n '2,14p' "$0" ;;
+esac

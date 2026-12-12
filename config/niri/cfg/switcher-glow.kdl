@@ -9,7 +9,7 @@ layer-rule {
         spread 8
         offset x=0 y=0
         draw-behind-window true
-        color "#70b0e6cc"
+        color "#e4676acc"
     }
 }
 
@@ -25,16 +25,27 @@ layer-rule {
         spread 1
         offset x=0 y=0
         draw-behind-window false
-        color "#70b0e640"
+        color "#e4676a40"
     }
 }
 
 // ✝ hover ring: the window under the mouse (focus follows the mouse) gets a semi-transparent neon stripe
 // in the wallpaper's color, bright at one corner fading to glass at the other. Other windows: no ring.
 layout {
+    // Wallpaper-derived accent for a subtle glow around ordinary windows.
+    shadow {
+        on
+        softness 24
+        spread 2
+        offset x=0 y=0
+        draw-behind-window false
+        color "#e4676a50"
+        inactive-color "#e4676a28"
+    }
+
     focus-ring {
         width 4
-        active-gradient from="#70b0e68c" to="#70b0e61f" angle=135
+        active-gradient from="#e4676a8c" to="#e4676a1f" angle=135
         inactive-color "#00000000"
     }
 }

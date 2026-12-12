@@ -313,13 +313,13 @@ PY
         gsettings set org.gnome.desktop.interface icon-theme 'Vendetta-Dynamic' 2>/dev/null || true
     fi
     pkill -USR1 -x kitty 2>/dev/null || true
-    if [[ "$RELOAD_NOCTALIA" == "1" ]] && pgrep -x noctalia >/dev/null 2>&1; then
-        noctalia msg config-reload >/dev/null 2>&1 || true
+    if [[ "$RELOAD_NOCTALIA" == "1" ]] && pgrep -f noctalia-shell >/dev/null 2>&1; then
+        true >/dev/null 2>&1 || true
     fi
 fi
 
 if [[ -z "$WALL_IMAGE" ]] || [[ ! -f "$WALL_IMAGE" ]]; then
-    WALL_IMAGE="$(noctalia msg wallpaper-get 2>/dev/null || true)"
+    WALL_IMAGE="$($HOME/.local/bin/noctalia msg wallpaper-get 2>/dev/null || true)"
 fi
 
 # Fallbacks (fresh install, Noctalia not running yet): default wallpaper from the config, then any wallpaper

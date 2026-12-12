@@ -79,6 +79,38 @@ def widgets_mod():
     return mod
 
 
+WIDGETS_WAS = os.path.join(RT, "furry-niri-gamemode.widgets-was")
+NSET = os.path.join(CFG, "noctalia", "settings.json")
+
+
+def widgets_enabled():
+    try:
+        return bool(json.load(open(NSET)).get("desktopWidgets", {}).get("enabled", True))
+    except (OSError, ValueError):
+        return True
+
+
+def noct_widgets(show):
+    """Hide / show Noctalia desktop widgets. Only the on/off flag changes — positions, sizes and the widget list
+    are never touched. The file is edited only when Noctalia isn't running (IPC failed)."""
+    try:
+        ok = subprocess.run(["qs", "-c", "noctalia-shell", "ipc", "call", "desktopWidgets", "enable" if show else "disable"],
+                            capture_output=True, timeout=8).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    if ok:
+        return
+    try:
+        d = json.load(open(NSET))
+        if d.get("desktopWidgets", {}).get("enabled", True) != show:
+            d["desktopWidgets"]["enabled"] = show
+            with open(NSET + ".tmp", "w") as f:
+                json.dump(d, f, indent=2, ensure_ascii=False)
+            os.replace(NSET + ".tmp", NSET)
+    except (OSError, ValueError, KeyError):
+        pass
+
+
 def is_on():
     return os.path.exists(ON)
 
@@ -111,6 +143,62 @@ def signal_animator(sig):
             run("kill", f"-{sig}", p)
 
 
+# ── RAM: pause small background services while gaming, warn about heavy apps ──
+PAUSE_UNITS = ["app-geoclue\\x2ddemo\\x2dagent@autostart.service",
+               "app-limine\\x2dsnapper\\x2dnotify@autostart.service"]
+PAUSED = os.path.join(RT, "furry-niri-gamemode.paused")
+# never warned about: the game itself, Proton/Wine, Discord, the Epic launcher, the desktop
+RAM_SKIP = re.compile(r"(\.exe$|fortnite|wine|proton|pressure-vessel|steam|discord|vesktop|legcord|epicgames|webkit|"
+                      r"^niri$|noctalia|xwayland|pipewire|wireplumber|systemd|kitten|^kitty$|^fish$|^bash$|python)", re.I)
+RAM_NAMES = {"claude-desktop": "Claude", "qemu-system-x86": "Claude", "firefox": "Firefox", "isolated web co": "Firefox",
+             "web content": "Firefox", "webextensions": "Firefox", "privileged cont": "Firefox", "rdd process": "Firefox",
+             "chrome": "Chrome", "chromium": "Chromium", "code": "VS Code", "telegram-deskto": "Telegram",
+             "obs": "OBS", "antigravity": "Antigravity", "agy": "Antigravity"}
+RAM_WARN_MB = 250
+
+
+def pause_services():
+    stopped = []
+    for u in PAUSE_UNITS:
+        if run("systemctl", "--user", "is-active", u) == "active":
+            run("systemctl", "--user", "stop", u)
+            stopped.append(u)
+    if stopped:
+        open(PAUSED, "w").write("\n".join(stopped) + "\n")
+
+
+def resume_services():
+    try:
+        units = open(PAUSED).read().split()
+        os.remove(PAUSED)
+    except OSError:
+        return
+    for u in units:
+        run("systemctl", "--user", "start", u)
+
+
+def heavy_apps():
+    """[(name, MB)] of apps that eat a lot of RAM and are not needed for the game."""
+    tot = {}
+    for line in run("ps", "-eo", "rss=,comm=").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit():
+            continue
+        comm = parts[1].strip()
+        if RAM_SKIP.search(comm):
+            continue
+        name = RAM_NAMES.get(comm.lower(), comm)
+        tot[name] = tot.get(name, 0) + int(parts[0]) // 1024
+    return sorted(((n, mb) for n, mb in tot.items() if mb >= RAM_WARN_MB), key=lambda x: -x[1])
+
+
+def warn_heavy():
+    apps = heavy_apps()
+    if apps:
+        txt = ", ".join(f"{n} {mb/1024:.1f} ГБ" if mb >= 1024 else f"{n} {mb} МБ" for n, mb in apps[:5])
+        notify("🧠 Мало памяти для игры", f"Открыто: {txt}. Закрой, чтобы игра не зависала.")
+
+
 def on(how="manual", quiet=False):
     if is_on():
         return
@@ -118,10 +206,14 @@ def on(how="manual", quiet=False):
     os.makedirs(os.path.dirname(NIRI_FILE), exist_ok=True)
     open(NIRI_FILE, "w").write(NIRI_GAME)  # niri reloads its config by itself
     # hide desktop widgets for now only: nothing saved, so a publish during the game never ships an empty desktop
-    run("noctalia", "msg", "desktop-widgets-hide")
+    if not os.path.exists(WIDGETS_WAS):  # remember how the desktop looked before the game
+        open(WIDGETS_WAS, "w").write("1" if widgets_enabled() else "0")
+    noct_widgets(False)
     open(os.path.join(RT, "furry-niri-live.game"), "w").write("1")
     kill_mpvpaper()
     signal_animator("STOP")
+    pause_services()
+    warn_heavy()
     if not quiet:
         notify("🎮 Игровой режим включён", "Анимации, размытие, виджеты, видео-обои и фоновый рендер выключены. Выключить: Mod+G")
 
@@ -136,6 +228,7 @@ def off(quiet=False):
         return
     open(NIRI_FILE, "w").write(NIRI_IDLE)  # kept (empty), so niri never warns about a missing include
     signal_animator("CONT")
+    resume_services()
     try:  # an older version saved the widgets to a file: put them back
         saved = json.load(open(WIDGETS_SAVED))
         os.remove(WIDGETS_SAVED)
@@ -144,11 +237,11 @@ def off(quiet=False):
     except (OSError, ValueError):
         pass
     try:
-        mode = open(os.path.join(RT, "furry-niri-mode")).read().strip()
+        was = open(WIDGETS_WAS).read().strip() != "0"
+        os.remove(WIDGETS_WAS)
     except OSError:
-        mode = "normal"
-    if mode not in ("film", "focus"):  # those modes keep the widgets hidden themselves
-        run("noctalia", "msg", "desktop-widgets-show")
+        was = True  # unknown (e.g. after a crash): show them
+    noct_widgets(was)
     try:
         os.remove(os.path.join(RT, "furry-niri-live.game"))
     except OSError:
@@ -182,6 +275,7 @@ def watch():
             os.remove(ON)
         except OSError:
             pass
+        noct_widgets(True)
     if not is_on():  # left over from before a reboot / first start: an empty file, no warnings
         os.makedirs(os.path.dirname(NIRI_FILE), exist_ok=True)
         open(NIRI_FILE, "w").write(NIRI_IDLE)

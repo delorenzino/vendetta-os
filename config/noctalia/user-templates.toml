@@ -1,0 +1,12 @@
+[config]
+
+[templates]
+
+[templates.niri_switcher_glow]
+input_path = "~/.config/noctalia/templates/niri-switcher-glow.kdl"
+output_path = "~/.config/niri/cfg/switcher-glow.kdl"
+
+[templates.fastfetch_card]
+input_path = "~/.config/noctalia/templates/fastfetch-meta.env"
+output_path = "~/.cache/noctalia-fastfetch-meta.env"
+post_hook = "bash @HOME@/.local/bin/noctalia-fastfetch-sync"

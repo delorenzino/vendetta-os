@@ -108,8 +108,8 @@ def write_layouts(codes):
 def menu(items, prompt):
     # Noctalia's launcher when the shell runs; fuzzel only when it doesn't.
     # (Never fall back on an empty answer: that is Esc, or "launcher already open" on a double click.)
-    if run("pgrep", "-x", "noctalia"):
-        return run("noctalia", "dmenu", "-p", prompt, inp="\n".join(items))
+    if run("pgrep", "-f", "noctalia-shell"):
+        return run(os.path.expanduser("~/.local/bin/noctalia"), "dmenu", "-p", prompt, inp="\n".join(items))
     return run("fuzzel", "--dmenu", "-p", prompt + ": ", inp="\n".join(items))
 
 

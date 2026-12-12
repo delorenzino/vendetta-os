@@ -5,6 +5,9 @@
 include optional=true "display.kdl"
 include optional=true "keyboard.kdl"
 
+// 🖼 the background from the very first frame (pre-rendered by vendetta-login-settings), under the greeter window
+spawn-sh-at-startup "b=/var/lib/vendetta-greeter/theme/boot.png; [ -f $b ] && command -v swaybg >/dev/null && exec swaybg -m fill -i $b"
+
 spawn-sh-at-startup "/usr/local/bin/vendetta-greeter || touch \"$VENDETTA_GREETER_FLAG\"; niri msg action quit --skip-confirmation"
 
 prefer-no-csd
@@ -19,6 +22,8 @@ animations {
 
 layout {
     gaps 0
+    // black instead of niri's default gray while the greeter window starts
+    background-color "#000000"
     focus-ring {
         off
     }
@@ -42,4 +47,9 @@ cursor {
 }
 
 binds {
+}
+
+overview {
+    // no gray flash before the login screen draws
+    backdrop-color "#000000"
 }

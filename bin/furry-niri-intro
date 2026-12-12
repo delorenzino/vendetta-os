@@ -58,6 +58,8 @@ def show():
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+    __import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").path.realpath(__file__)))
+    import vendetta_ui as _vui; _vui.install()
     try:
         gi.require_version("Gtk4LayerShell", "1.0")
         from gi.repository import Gtk4LayerShell as LS
@@ -322,11 +324,22 @@ def main():
         except OSError:
             video = ""
         if video and os.path.isfile(video):
+            # Noctalia (autostart.kdl) waits while this marker exists: the system starts after the video ends
+            mark = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "vendetta-intro-video")
             try:
-                subprocess.run(["mpv", "--fullscreen", "--no-osc", "--really-quiet",
-                                "--no-terminal", video], check=False)
-            except OSError:
+                with open(mark, "w") as f:
+                    f.write(f"{os.getpid()}\n")
+                subprocess.run(["mpv", "--fullscreen", "--no-osc", "--no-osd-bar", "--really-quiet",
+                                "--no-terminal", "--wayland-app-id=vendetta-intro", "--cursor-autohide=always",
+                                "--keep-open=no", "--loop-file=no",
+                                video], check=False, timeout=120)
+            except (OSError, subprocess.SubprocessError):
                 pass
+            finally:
+                try:
+                    os.unlink(mark)
+                except OSError:
+                    pass
             return
     show()
 

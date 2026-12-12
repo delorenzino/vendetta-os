@@ -43,76 +43,29 @@ for f in "$CFG"/niri/cfg/*.kdl; do
 done
 rm -rf config/niri/fx; [[ -d "$CFG/niri/fx" ]] && cp -a "$CFG/niri/fx" config/niri/
 
-# noctalia
-cp "$CFG/noctalia/config.toml" config/noctalia/config.toml
-rm -rf config/noctalia/templates; cp -a "$CFG/noctalia/templates" config/noctalia/
-rm -rf config/noctalia/palettes; [[ -d "$CFG/noctalia/palettes" ]] && cp -a "$CFG/noctalia/palettes" config/noctalia/
-rm -rf config/noctalia/stickers; [[ -d "$CFG/noctalia/stickers" ]] && cp -a "$CFG/noctalia/stickers" config/noctalia/
-sed -i 's#^path = ".*"#path = "@HOME@/Pictures/Wallpapers/Furry/01-twilight-furry-street.png"#' config/noctalia/config.toml
-# 🔄 wallpaper rotation is a per-PC thing (my live video switches it off here): ship it ON, install.sh decides
-python3 - config/noctalia/config.toml <<'PY'
-import re, sys
-p = sys.argv[1]; s = open(p).read()
-m = re.search(r"(?ms)^\[wallpaper\.automation\][ \t]*\n(.*?)(?=^\[|\Z)", s)
-if m:
-    body = re.sub(r"(?m)^enabled\s*=.*$", "enabled            = true", m.group(1), count=1)
-    open(p, "w").write(s[: m.start(1)] + body + s[m.end(1):])
-PY
+# noctalia (on Quickshell): settings.json + templates/palettes/color schemes; personal bits stay on this PC
+rm -rf config/noctalia; mkdir -p config/noctalia
+for x in settings.json plugins.json user-templates.toml templates palettes colorschemes stickers; do
+  [[ -e "$CFG/noctalia/$x" ]] && cp -a "$CFG/noctalia/$x" config/noctalia/
+done
+python3 - config/noctalia/settings.json <<'PY2'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p, encoding="utf-8"))
+d.get("general", {})["avatarImage"] = ""            # your avatar picture
+d.get("location", {}).pop("name", None)              # your weather city
+for m in d.get("desktopWidgets", {}).get("monitorWidgets", []):
+    m["name"] = "@OUTPUT@"                           # install.sh puts the friend's monitor in
+d.setdefault("wallpaper", {})["automationEnabled"] = True  # install.sh decides per PC
+open(p, "w", encoding="utf-8").write(json.dumps(d, indent=4, ensure_ascii=False) + "\n")
+PY2
 
-# desktop widgets: prefer Noctalia GUI editor state (settings.toml), else ~/.config/noctalia/desktop-widgets.toml
-python3 - "${XDG_STATE_HOME:-$HOME/.local/state}/noctalia/settings.toml" "$CFG/noctalia/desktop-widgets.toml" config/noctalia/desktop-widgets.toml <<'PY'
-import re, sys
-state_src, cfg_src, dst = sys.argv[1:]
-sec = ""
-for src in (state_src, cfg_src):
-    try:
-        s = open(src, encoding="utf-8").read()
-    except OSError:
-        continue
-    m = re.search(r"(?ms)^\[desktop_widgets\]\n.*?(?=^\[(?!desktop_widgets)|\Z)", s)
-    if m:
-        sec = m.group(0)
-        break
-if not sec:
-    sys.exit(0)
-outs = set(re.findall(r'(?m)^\s*output\s*=\s*"([^"]+)"', sec))
-for o in outs:
-    if o != "@OUTPUT@":
-        sec = sec.replace(f'@{o}"', '@@OUTPUT@"').replace(f'output = "{o}"', 'output = "@OUTPUT@"')
-open(dst, "w", encoding="utf-8").write(
-    "# ✝ Vendetta Crosses desktop widgets (сменить сколько: Mod+Ctrl+D / 🧩, двигать: Mod+Ctrl+E)\n"
-    + sec.rstrip() + "\n"
-)
-PY
-
-# everything else you changed in Noctalia's Settings window (lock screen, …) -> owner-settings.toml
-python3 - "${XDG_STATE_HOME:-$HOME/.local/state}/noctalia/settings.toml" config/noctalia/owner-settings.toml <<'PY'
-import re, sys
-src, dst = sys.argv[1:]
-try:
-    lines = open(src, encoding="utf-8").read().splitlines(keepends=True)
-except OSError:
-    sys.exit(0)
-SKIP = ("wallpaper.default", "wallpaper.last", "wallpaper.monitors", "location", "weather", "theme", "desktop_widgets")
-hdr = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$")
-out, keep = [], False
-for line in lines:
-    m = hdr.match(line)
-    if m:
-        name = ".".join(x.strip().strip('"') for x in m.group(1).split("."))
-        keep = not any(name == k or name.startswith(k + ".") for k in SKIP)
-    if keep:
-        out.append(line)
-sec = "".join(out)
-for o in set(re.findall(r'(?m)^\s*output\s*=\s*"([^"]+)"', sec)):
-    sec = sec.replace(f'@{o}"', '@@OUTPUT@"').replace(f'output = "{o}"', 'output = "@OUTPUT@"')
-if sec.strip():
-    open(dst, "w", encoding="utf-8").write("# ✝ the rice owner's own Noctalia settings (from its Settings window)\n" + sec.rstrip() + "\n")
-PY
-
-# your city / units are personal: never publish them (each machine keeps its own)
-awk '/^\[/{skip=($0=="[location]"||$0=="[weather]")} !skip' config/noctalia/config.toml > config/noctalia/config.toml.tmp \
-  && mv config/noctalia/config.toml.tmp config/noctalia/config.toml
+# the bar / panels themselves: our patched Noctalia on Quickshell (screenshots of its README are not needed)
+if [[ -d "$CFG/quickshell/noctalia-shell" ]]; then
+  rm -rf config/quickshell/noctalia-shell; mkdir -p config/quickshell
+  cp -a "$CFG/quickshell/noctalia-shell" config/quickshell/
+  rm -rf config/quickshell/noctalia-shell/Assets/Screenshots config/quickshell/noctalia-shell/.git
+fi
 
 # terminals & tools
 cp "$CFG/kitty/kitty.conf" config/kitty/
@@ -124,6 +77,14 @@ cp -a "$CFG/fastfetch" "$CFG/fuzzel" config/
 for f in bin/*; do
   n="$(basename "$f")"
   [[ -f "$HOME/.local/bin/$n" ]] && cp "$HOME/.local/bin/$n" "bin/$n"
+done
+# new rice scripts too (vendetta-* / furry-niri-* / the noctalia shim), not other programs that live in ~/.local/bin
+for f in "$HOME"/.local/bin/vendetta-* "$HOME"/.local/bin/vendetta_*.py "$HOME"/.local/bin/furry-niri-* "$HOME"/.local/bin/noctalia; do
+  [[ -f "$f" ]] || continue
+  n="$(basename "$f")"
+  case "$n" in *.bak*|*~|furry-niri-publish) continue ;; esac
+  head -c 4 "$f" | grep -q $'\x7fELF' && continue   # compiled programs stay local
+  cp "$f" "bin/$n"
 done
 for f in applications/*.desktop; do
   src="$HOME/.local/share/applications/$(basename "$f")"
@@ -154,7 +115,7 @@ done
 
 # your current look: users get the same wallpaper + color style on update
 mkdir -p state
-cur="$(noctalia msg wallpaper-get 2>/dev/null || true)"
+cur="$("$HOME/.local/bin/noctalia" msg wallpaper-get 2>/dev/null || true)"
 live="$(cat "$CFG/furry-niri/live" 2>/dev/null || true)"
 live_dir="$HOME/Pictures/Wallpapers/Live"
 wall_dir="$HOME/Pictures/Wallpapers/Furry"
@@ -165,7 +126,6 @@ case "$live" in "$live_dir"/custom/*|"$live_dir"/my-*) live="";; esac
   echo "OWNER_LIVE=\"${live#"$live_dir"/}\""
   echo "OWNER_STYLE_VALUE=\"$(cat "$CFG/furry-niri/style" 2>/dev/null || echo wallpaper)\""
   echo "OWNER_NIRI=\"$(pacman -Q niri 2>/dev/null | awk '{print $2}')\""
-  echo "OWNER_NOCTALIA=\"$(pacman -Q noctalia 2>/dev/null | awk '{print $2}')\""
 } > state/current.env
 
 # strip personal paths

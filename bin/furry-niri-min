@@ -2,28 +2,51 @@
 """✝ Vendetta OS — minimize windows (niri has no minimize of its own).
 
   furry-niri-min            minimize the focused window   (Mod+W)
-  furry-niri-min menu       pick a minimized window to bring back   (Mod+Shift+N, 🗕 on the bar)
+  furry-niri-min request ID minimize window ID — called by the patched niri when you press
+                            🗕 in a window's title bar (see vendetta-niri-minimize)
+  furry-niri-min menu       pick a minimized window to bring back   (Mod+Shift+N)
   furry-niri-min last       bring back the last minimized one   (Mod+Alt+W)
   furry-niri-min all        bring back everything
-Minimized windows wait on a hidden workspace named "🗕" (it disappears again when empty).
+  furry-niri-min watch      background helper (started by itself): clicking a minimized
+                            window's icon on the taskbar brings it back onto the desktop
+                            you are on right now, on whatever monitor that is.
+
+Minimized windows wait on a hidden workspace named "🗕 <monitor>" (it disappears again when empty)
+and stay on the taskbar. They always come back to the desktop you are looking at.
+
+Stock niri ignores the 🗕 button in window title bars (the app then freezes);
+vendetta-niri-minimize builds niri with a small patch that sends that button here.
 """
+import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 
 NAME = "🗕"
-STACK = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "furry-niri-min.stack")
-TARGETS = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "furry-niri-min.targets")
+RUN = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+STACK = os.path.join(RUN, "furry-niri-min.stack")
+LAST_WS = os.path.join(RUN, "furry-niri-min.last-ws")
+WATCH_LOCK = os.path.join(RUN, "furry-niri-min.watch.lock")
+SELF = os.path.abspath(__file__)
 
 
 def niri(*a):
-    r = subprocess.run(["niri", "msg", *a], capture_output=True, text=True)
+    try:
+        r = subprocess.run(["niri", "msg", *a], capture_output=True, text=True, timeout=10)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return ""
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
 def act(*a):
-    return niri("action", *a)
+    try:
+        r = subprocess.run(["niri", "msg", "action", *a], capture_output=True, text=True, timeout=10)
+        return r.returncode == 0
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
 
 
 def j(*a):
@@ -41,25 +64,29 @@ def run(*cmd, inp=None):
         return ""
 
 
-def min_ws(output=None):
-    """Find the minimized workspace on an output, if one exists there."""
-    workspaces = [w for w in j("workspaces") or [] if w.get("name") == NAME]
-    if output is not None:
-        return next((w for w in workspaces if w.get("output") == output), None)
-    return workspaces[0] if workspaces else None
+def workspaces():
+    return j("workspaces") or []
+
+
+def windows():
+    return j("windows") or []
+
+
+def hidden_name(output):
+    # niri workspace names are unique, so every monitor gets its own hidden one
+    return f"{NAME} {output}" if output else NAME
+
+
+def is_hidden(ws):
+    return bool(ws) and (ws.get("name") or "").startswith(NAME)
+
+
+def min_ws(output):
+    return next((w for w in workspaces() if is_hidden(w) and w.get("output") == output), None)
 
 
 def focused_ws():
-    return next((w for w in j("workspaces") or [] if w.get("is_focused")), None)
-
-
-def minimized():
-    order = stack()
-    hidden_ids = {w["id"] for w in j("workspaces") or [] if w.get("name") == NAME}
-    if not hidden_ids:
-        return []
-    wins = [w for w in j("windows") or [] if w.get("workspace_id") in hidden_ids]
-    return sorted(wins, key=lambda w: order.index(w["id"]) if w["id"] in order else -1, reverse=True)
+    return next((w for w in workspaces() if w.get("is_focused")), None)
 
 
 def stack():
@@ -70,75 +97,132 @@ def stack():
 
 
 def save_stack(ids):
-    open(STACK, "w").write(" ".join(map(str, ids[-50:])))
-
-
-def targets():
     try:
-        return {int(k): v for k, v in json.load(open(TARGETS)).items()}
-    except (OSError, ValueError, TypeError):
-        return {}
+        open(STACK, "w").write(" ".join(map(str, ids[-50:])))
+    except OSError:
+        pass
 
 
-def save_targets(data):
-    with open(TARGETS, "w") as f:
-        json.dump(data, f)
+def remember_ws(ws_id):
+    try:
+        open(LAST_WS, "w").write(str(ws_id))
+    except OSError:
+        pass
 
 
-def minimize():
-    win = j("focused-window")
-    cur = focused_ws()
-    if not win or not cur or cur.get("name") == NAME:
+def minimized():
+    order = stack()
+    hidden_ids = {w["id"] for w in workspaces() if is_hidden(w)}
+    if not hidden_ids:
+        return []
+    wins = [w for w in windows() if w.get("workspace_id") in hidden_ids]
+    return sorted(wins, key=lambda w: order.index(w["id"]) if w["id"] in order else -1, reverse=True)
+
+
+# ───────────────────────────── minimize ─────────────────────────────
+
+def minimize(win_id=None):
+    all_ws = workspaces()
+    if win_id is None:
+        win = j("focused-window")
+    else:
+        win = next((w for w in windows() if w["id"] == win_id), None)
+    if not win:
         return
+    cur = next((w for w in all_ws if w["id"] == win.get("workspace_id")), None)
+    if not cur or is_hidden(cur):
+        return
+    focused = next((w for w in all_ws if w.get("is_focused")), None)
+    if focused and not is_hidden(focused):
+        remember_ws(focused["id"])
+    other_monitor = focused and focused.get("output") != cur.get("output")
     ws = min_ws(cur.get("output"))
+    if not ws and other_monitor:
+        # workspace names by index refer to the focused monitor: hop there for a moment
+        act("focus-monitor", cur["output"])
     if not ws:
         # name the empty workspace at the end of this monitor: indexes 1..n of real workspaces stay the same
-        empties = [w for w in j("workspaces") or [] if w["output"] == cur["output"] and not w.get("active_window_id")
+        empties = [w for w in workspaces() if w.get("output") == cur.get("output") and not w.get("active_window_id")
                    and w["id"] != cur["id"]]
         target = max(empties, key=lambda w: w["idx"]) if empties else None
         if target:
-            act("set-workspace-name", "--workspace", str(target["idx"]), NAME)
+            act("set-workspace-name", "--workspace", str(target["idx"]), hidden_name(cur.get("output")))
         else:
-            act("set-workspace-name", NAME)  # fallback; shouldn't happen (niri keeps an empty one)
+            act("set-workspace-name", hidden_name(cur.get("output")))  # fallback; shouldn't happen (niri keeps an empty one)
         ws = min_ws(cur.get("output"))
+        if other_monitor:
+            act("focus-monitor", focused["output"])
         if not ws:
             return
-    act("move-window-to-workspace", "--window-id", str(win["id"]), "--focus", "false", str(ws["idx"]))
+    act("move-window-to-workspace", "--window-id", str(win["id"]), "--focus", "false", ws["name"])
     save_stack([i for i in stack() if i != win["id"]] + [win["id"]])
-    saved = targets()
-    saved[win["id"]] = {"idx": cur["idx"], "name": cur.get("name"), "output": cur.get("output")}
-    save_targets(saved)
 
 
-def restore(win_id):
-    saved = targets()
-    target = saved.get(win_id)
-    if target:
-        if target.get("output"):
-            act("focus-monitor", target["output"])
-        reference = target.get("name") or str(target.get("idx", 1))
-        act("focus-workspace", reference)
-    else:
-        # Older minimized entries have no saved destination; use the current desktop.
-        cur = focused_ws()
-        if not cur or cur.get("name") == NAME:
-            act("focus-workspace-previous")
-            cur = focused_ws()
-        reference = str(cur["idx"]) if cur else "1"
-    act("move-window-to-workspace", "--window-id", str(win_id), "--focus", "true", reference)
+# ───────────────────────────── restore ─────────────────────────────
+
+def target_ws():
+    """The desktop the user is on right now (never the hidden one)."""
+    all_ws = workspaces()
+    cur = next((w for w in all_ws if w.get("is_focused")), None)
+    if cur and not is_hidden(cur):
+        return cur
+    # We are looking at the hidden workspace (a taskbar click took us there):
+    # go back to where the user was just before.
+    try:
+        last = int(open(LAST_WS).read().strip())
+    except (OSError, ValueError):
+        last = None
+    ws = next((w for w in all_ws if w["id"] == last and not is_hidden(w)), None)
+    if ws:
+        return ws
+    if cur:  # active real workspace on the same monitor
+        ws = next((w for w in all_ws if w.get("output") == cur.get("output") and w.get("is_active")
+                   and not is_hidden(w)), None)
+        if ws:
+            return ws
+        ws = min((w for w in all_ws if w.get("output") == cur.get("output") and not is_hidden(w)),
+                 key=lambda w: w["idx"], default=None)
+        if ws:
+            return ws
+    return next((w for w in all_ws if not is_hidden(w)), None)
+
+
+def restore(win_id, target=None):
+    target = target or target_ws()
+    if not target:
+        return
+    win = next((w for w in windows() if w["id"] == win_id), None)
+    if not win:
+        return
+    win_ws = next((w for w in workspaces() if w["id"] == win.get("workspace_id")), None)
+    if win_ws and win_ws.get("output") != target.get("output"):
+        # minimized on another monitor: bring it over first
+        if not act("move-window-to-monitor", "--id", str(win_id), target["output"]):
+            act("focus-window", "--id", str(win_id))
+            act("move-window-to-monitor", target["output"])
+        act("focus-monitor", target["output"])
+    # indexes can shift; look the target up again by its id
+    fresh = next((w for w in workspaces() if w["id"] == target["id"]), target)
+    act("move-window-to-workspace", "--window-id", str(win_id), "--focus", "true", str(fresh["idx"]))
+    act("focus-workspace", str(fresh["idx"]))
     act("focus-window", "--id", str(win_id))
+    remember_ws(fresh["id"])
     save_stack([i for i in stack() if i != win_id])
-    saved.pop(win_id, None)
-    save_targets(saved)
     cleanup()
 
 
 def cleanup():
     # Each output can have its own hidden workspace. Clear only the empty one(s).
-    for ws in [w for w in j("workspaces") or [] if w.get("name") == NAME]:
-        wins = [w for w in j("windows") or [] if w.get("workspace_id") == ws["id"]]
-        if not wins:
-            act("unset-workspace-name", "--workspace", str(ws["idx"]))
+    wins = windows()
+    for ws in [w for w in workspaces() if is_hidden(w)]:
+        if not any(w.get("workspace_id") == ws["id"] for w in wins):
+            act("unset-workspace-name", "--workspace", ws["name"])
+
+
+def restore_all():
+    target = target_ws()
+    for w in reversed(minimized()):
+        restore(w["id"], target)
 
 
 def label(w):
@@ -148,10 +232,14 @@ def label(w):
 def menu():
     wins = minimized()
     if not wins:
-        run("notify-send", "-a", "Vendetta OS", "-i", os.path.expanduser("~/.local/share/icons/hicolor/256x256/apps/vendetta-niri.png"), "Свёрнутых окон нет", "Свернуть окно: Mod+W")
+        run("notify-send", "-a", "Vendetta OS", "-i",
+            os.path.expanduser("~/.local/share/icons/hicolor/256x256/apps/vendetta-niri.png"),
+            "Свёрнутых окон нет", "Свернуть окно: 🗕 на панели или Mod+W")
         return
     items = [label(w) for w in wins] + ["⤴  Вернуть все"]
-    if run("pgrep", "-x", "noctalia"):
+    if run("pgrep", "-f", "noctalia-shell"):
+        ch = run(os.path.expanduser("~/.local/bin/noctalia"), "dmenu", "-p", "Свёрнутые окна", inp="\n".join(items))
+    elif run("pgrep", "-x", "noctalia"):
         ch = run("noctalia", "dmenu", "-p", "Свёрнутые окна", inp="\n".join(items))
     else:
         ch = run("fuzzel", "--dmenu", "-p", "Свёрнутые окна: ", inp="\n".join(items))
@@ -165,14 +253,88 @@ def menu():
         pass
 
 
-def restore_all():
-    for w in reversed(minimized()):
-        restore(w["id"])
+# ───────────────────── title bar 🗕 ─────────────────────
+
+def restore_title_bars():
+    """An older version took 🗕 out of title bars; put it back (it works with the patched niri)."""
+    cur = run("gsettings", "get", "org.gnome.desktop.wm.preferences", "button-layout").strip("'\"")
+    if cur and "minimize" not in cur and cur.endswith(":maximize,close"):
+        run("gsettings", "set", "org.gnome.desktop.wm.preferences", "button-layout",
+            cur[: -len("maximize,close")] + "minimize,maximize,close")
+
+
+# ───────────────────────────── watcher ─────────────────────────────
+
+def watch():
+    lock = open(WATCH_LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return  # already running
+    restore_title_bars()
+    cur = focused_ws()
+    if cur and not is_hidden(cur):
+        remember_ws(cur["id"])
+    while True:
+        try:
+            listen()
+        except Exception:
+            pass
+        time.sleep(2)  # niri restarted / stream ended: reconnect
+
+
+def listen():
+    ws = {w["id"]: w for w in workspaces()}
+    wins = {w["id"]: w for w in windows()}
+    p = subprocess.Popen(["niri", "msg", "-j", "event-stream"], stdout=subprocess.PIPE, text=True)
+    try:
+        for line in p.stdout:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if "WorkspacesChanged" in ev:
+                ws = {w["id"]: w for w in ev["WorkspacesChanged"]["workspaces"]}
+            elif "WorkspaceActivated" in ev:
+                e = ev["WorkspaceActivated"]
+                if e.get("focused") and not is_hidden(ws.get(e["id"])):
+                    remember_ws(e["id"])
+            elif "WindowsChanged" in ev:
+                wins = {w["id"]: w for w in ev["WindowsChanged"]["windows"]}
+            elif "WindowOpenedOrChanged" in ev:
+                w = ev["WindowOpenedOrChanged"]["window"]
+                wins[w["id"]] = w
+            elif "WindowClosed" in ev:
+                wins.pop(ev["WindowClosed"]["id"], None)
+            elif "WindowFocusChanged" in ev:
+                wid = ev["WindowFocusChanged"].get("id")
+                w = wins.get(wid)
+                if wid is None or not w or not is_hidden(ws.get(w.get("workspace_id"))):
+                    continue
+                # A minimized window got focus: its taskbar icon was clicked (or the user
+                # scrolled onto the hidden desktop). Re-check live state, then bring it back.
+                cur = focused_ws()
+                if is_hidden(cur):
+                    restore(wid)
+    finally:
+        p.kill()
+
+
+def ensure_watch():
+    """Start the watcher if it isn't running yet (e.g. right after an update, before relogin)."""
+    try:
+        f = open(WATCH_LOCK, "a")
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return
+    fcntl.flock(f, fcntl.LOCK_UN)
+    f.close()
+    subprocess.Popen([sys.executable, SELF, "watch"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def single():
-    import fcntl
-    f = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "furry-niri-menu.lock"), "w")
+    f = open(os.path.join(RUN, "furry-niri-menu.lock"), "w")
     try:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -182,8 +344,18 @@ def single():
 
 def main():
     a = sys.argv[1] if len(sys.argv) > 1 else ""
+    if a == "watch":
+        return watch()
+    if a in ("-h", "--help", "help"):
+        return print(__doc__)
+    ensure_watch()
     if a == "":
         return minimize()
+    if a == "request":
+        try:
+            return minimize(int(sys.argv[2]))
+        except (IndexError, ValueError):
+            return
     if a == "menu":
         _l = single()
         return menu()

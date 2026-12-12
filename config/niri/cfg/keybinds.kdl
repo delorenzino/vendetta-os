@@ -1,5 +1,5 @@
 // ╔══════════════════════════════════════════════════════════════╗
-// ║   Keybindings — MixaDoDs/AngelOS-Dotfiles + Noctalia v5      ║
+// ║   Keybindings — MixaDoDs/AngelOS-Dotfiles + Noctalia (Quickshell)      ║
 // ╚══════════════════════════════════════════════════════════════╝
 
 binds {
@@ -17,48 +17,48 @@ binds {
     Mod+Shift+V                         repeat=false hotkey-overlay-title="Копировать скриншот" { spawn-sh "~/.local/bin/copy-image"; }
 
     // ─── Noctalia Panels & Session (AngelOS binds) ───
-    Mod+Space                           repeat=false allow-inhibiting=false hotkey-overlay-title="Запуск программ (Noctalia)" { spawn-sh "noctalia msg panel-toggle launcher"; }
-    Mod+S                               repeat=false allow-inhibiting=false hotkey-overlay-title="Центр управления (Noctalia)" { spawn-sh "noctalia msg panel-toggle control-center"; }
-    Mod+Shift+Comma                     repeat=false hotkey-overlay-title="Настройки (Noctalia)" { spawn-sh "noctalia msg settings-toggle"; }
-    Mod+Shift+Return                    repeat=false hotkey-overlay-title="Выбор обоев (Noctalia)" { spawn-sh "noctalia msg panel-toggle wallpaper"; }
-    Mod+Ctrl+W                          repeat=false hotkey-overlay-title="Выбор обоев (Noctalia)" { spawn-sh "noctalia msg panel-toggle wallpaper"; }
-    Mod+V                               repeat=false hotkey-overlay-title="Буфер обмена (Noctalia)" { spawn-sh "noctalia msg panel-toggle clipboard"; }
-    Mod+Alt+L                           repeat=false hotkey-overlay-title="Блокировка экрана" { spawn-sh "noctalia msg session lock"; }
-    Mod+Shift+Q                         repeat=false hotkey-overlay-title="Меню питания / выход" { spawn-sh "noctalia msg panel-toggle session"; }
-    Ctrl+Alt+Delete                     repeat=false hotkey-overlay-title="Меню питания / выход" { spawn-sh "noctalia msg panel-toggle session"; }
+    Mod+Space                           repeat=false allow-inhibiting=false hotkey-overlay-title="Запуск программ (Noctalia)" { spawn-sh "qs -c noctalia-shell ipc call launcher toggle"; }
+    Mod+S                               repeat=false allow-inhibiting=false hotkey-overlay-title="Центр управления (Noctalia)" { spawn-sh "qs -c noctalia-shell ipc call controlCenter toggle"; }
+    Mod+Shift+Comma                     repeat=false hotkey-overlay-title="Настройки (Noctalia)" { spawn-sh "qs -c noctalia-shell ipc call settings toggle"; }
+    Mod+Shift+Return                    repeat=false hotkey-overlay-title="Выбор обоев (Noctalia)" { spawn-sh "qs -c noctalia-shell ipc call wallpaper toggle"; }
+    Mod+Ctrl+W                          repeat=false hotkey-overlay-title="Выбор обоев (Noctalia)" { spawn-sh "qs -c noctalia-shell ipc call wallpaper toggle"; }
+    Mod+V                               repeat=false hotkey-overlay-title="Буфер обмена (Noctalia)" { spawn-sh "qs -c noctalia-shell ipc call launcher clipboard"; }
+    Mod+Alt+L                           repeat=false hotkey-overlay-title="Блокировка экрана" { spawn-sh "qs -c noctalia-shell ipc call lockScreen lock"; }
+    Mod+Shift+Q                         repeat=false hotkey-overlay-title="Меню питания / выход" { spawn-sh "qs -c noctalia-shell ipc call sessionMenu toggle"; }
+    Ctrl+Alt+Delete                     repeat=false hotkey-overlay-title="Меню питания / выход" { spawn-sh "qs -c noctalia-shell ipc call sessionMenu toggle"; }
     Ctrl+Shift+Escape                   repeat=false hotkey-overlay-title="Диспетчер задач (btop)" { spawn "kitty" "--class" "btop-float" "-e" "btop"; }
     Mod+Ctrl+P                          repeat=false hotkey-overlay-title="🎨 Цвет и пипетка" { spawn-sh "~/.local/bin/furry-niri-color"; }
     Mod+Ctrl+N                          repeat=false hotkey-overlay-title="Стиль и цвета темы" { spawn-sh "~/.local/bin/furry-niri-skin toggle"; }
     Mod+Ctrl+I                          repeat=false hotkey-overlay-title="🌐 Настройки языков" { spawn-sh "~/.local/bin/furry-niri-lang"; }
-    Mod+Ctrl+B                          repeat=false hotkey-overlay-title="🧩 Настройки виджетов" { spawn-sh "~/.local/bin/furry-niri-widgets"; }
-    Mod+Ctrl+D                          repeat=false hotkey-overlay-title="✝ Виджеты рабочего стола" { spawn-sh "~/.local/bin/furry-niri-widgets desktop"; }
-    Mod+Ctrl+E                          repeat=false hotkey-overlay-title="🖐 Размещение виджетов" { spawn-sh "~/.local/bin/furry-niri-widgets edit"; }
+    Mod+Ctrl+B                          repeat=false hotkey-overlay-title="🧩 Настройки виджетов" { spawn-sh "qs -c noctalia-shell ipc call settings toggleTab bar"; }
+    Mod+Ctrl+D                          repeat=false hotkey-overlay-title="✝ Виджеты рабочего стола" { spawn-sh "~/.local/bin/furry-niri-hub desk"; }
+    Mod+Ctrl+E                          repeat=false hotkey-overlay-title="🖐 Размещение виджетов" { spawn-sh "qs -c noctalia-shell ipc call desktopWidgets edit"; }
     Mod+X                               repeat=false hotkey-overlay-title="✝ Vendetta Hub" { spawn-sh "~/.local/bin/furry-niri-hub"; }
     Mod+Shift+X                         repeat=false hotkey-overlay-title="🎭 Режим системы" { spawn-sh "~/.local/bin/furry-niri-mode"; }
     Mod+G                               repeat=false hotkey-overlay-title="🎮 Игровой режим" { spawn-sh "~/.local/bin/furry-niri-game"; }
     Mod+Ctrl+A                          repeat=false hotkey-overlay-title="✨ Обои и эффекты" { spawn-sh "~/.local/bin/furry-niri-wallfx"; }
     Mod+Ctrl+O                          repeat=false hotkey-overlay-title="☁ Настройки погоды" { spawn-sh "~/.local/bin/furry-niri-weather"; }
     Mod+Alt+I                           repeat=false hotkey-overlay-title="📶 Wi-Fi: выбор и подключение сети" { spawn-sh "~/.local/bin/furry-niri-wifi"; }
-    Mod+Alt+T                           repeat=false hotkey-overlay-title="Светлая / тёмная тема" { spawn-sh "noctalia msg theme-mode-toggle"; }
+    Mod+Alt+T                           repeat=false hotkey-overlay-title="Светлая / тёмная тема" { spawn-sh "qs -c noctalia-shell ipc call darkMode toggle"; }
 
     // ─── Alt+Tab Window Switcher ───
-    Alt+Tab                             { spawn-sh "noctalia msg window-switcher hold"; }
-    Alt+Shift+Tab                       { spawn-sh "noctalia msg window-switcher hold reverse"; }
+    Alt+Tab                             { spawn-sh "qs -c noctalia-shell ipc call launcher windows"; }
+    Alt+Shift+Tab                       { spawn-sh "qs -c noctalia-shell ipc call launcher windows"; }
 
     // ─── Media & Volume Controls ───
-    XF86AudioRaiseVolume                allow-when-locked=true allow-inhibiting=false { spawn-sh "noctalia msg volume-up"; }
-    XF86AudioLowerVolume                allow-when-locked=true allow-inhibiting=false { spawn-sh "noctalia msg volume-down"; }
-    XF86AudioMute                       allow-when-locked=true allow-inhibiting=false { spawn-sh "noctalia msg volume-mute"; }
-    XF86AudioMicMute                    allow-when-locked=true allow-inhibiting=false { spawn-sh "noctalia msg mic-mute"; }
-    XF86AudioNext                       allow-when-locked=true allow-inhibiting=false { spawn-sh "noctalia msg media next"; }
-    XF86AudioPrev                       allow-when-locked=true allow-inhibiting=false { spawn-sh "noctalia msg media previous"; }
-    XF86AudioPlay                       allow-when-locked=true allow-inhibiting=false { spawn-sh "noctalia msg media toggle"; }
-    XF86AudioPause                      allow-when-locked=true allow-inhibiting=false { spawn-sh "noctalia msg media pause"; }
-    XF86AudioStop                       allow-when-locked=true allow-inhibiting=false { spawn-sh "noctalia msg media stop"; }
+    XF86AudioRaiseVolume                allow-when-locked=true allow-inhibiting=false { spawn-sh "qs -c noctalia-shell ipc call volume increase"; }
+    XF86AudioLowerVolume                allow-when-locked=true allow-inhibiting=false { spawn-sh "qs -c noctalia-shell ipc call volume decrease"; }
+    XF86AudioMute                       allow-when-locked=true allow-inhibiting=false { spawn-sh "qs -c noctalia-shell ipc call volume muteOutput"; }
+    XF86AudioMicMute                    allow-when-locked=true allow-inhibiting=false { spawn-sh "qs -c noctalia-shell ipc call volume muteInput"; }
+    XF86AudioNext                       allow-when-locked=true allow-inhibiting=false { spawn-sh "qs -c noctalia-shell ipc call media next"; }
+    XF86AudioPrev                       allow-when-locked=true allow-inhibiting=false { spawn-sh "qs -c noctalia-shell ipc call media previous"; }
+    XF86AudioPlay                       allow-when-locked=true allow-inhibiting=false { spawn-sh "qs -c noctalia-shell ipc call media playPause"; }
+    XF86AudioPause                      allow-when-locked=true allow-inhibiting=false { spawn-sh "qs -c noctalia-shell ipc call media pause"; }
+    XF86AudioStop                       allow-when-locked=true allow-inhibiting=false { spawn-sh "qs -c noctalia-shell ipc call media stop"; }
 
     // ─── Brightness Controls ───
-    XF86MonBrightnessUp                 allow-when-locked=true allow-inhibiting=false { spawn-sh "noctalia msg brightness-up"; }
-    XF86MonBrightnessDown               allow-when-locked=true allow-inhibiting=false { spawn-sh "noctalia msg brightness-down"; }
+    XF86MonBrightnessUp                 allow-when-locked=true allow-inhibiting=false { spawn-sh "qs -c noctalia-shell ipc call brightness increase"; }
+    XF86MonBrightnessDown               allow-when-locked=true allow-inhibiting=false { spawn-sh "qs -c noctalia-shell ipc call brightness decrease"; }
 
     // ─── Window Close, Focus & Movement ───
     Mod+Q                               hotkey-overlay-title="Закрыть окно" { close-window; }
@@ -169,13 +169,13 @@ binds {
     Mod+Shift+W                         hotkey-overlay-title="Вкладки в колонке" { toggle-column-tabbed-display; }
 
     // ─── Screenshots, Recording & Color Picker (AngelOS binds) ───
-    Mod+Shift+S                         repeat=false allow-inhibiting=false hotkey-overlay-title="Скриншот области с редактором" { spawn-sh "noctalia msg screenshot-region --annotate"; }
-    Print                               repeat=false allow-inhibiting=false hotkey-overlay-title="Скриншот области с редактором" { spawn-sh "noctalia msg screenshot-region --annotate"; }
-    Ctrl+Shift+2                        repeat=false hotkey-overlay-title="Скриншот экрана" { spawn-sh "noctalia msg screenshot-fullscreen"; }
-    Ctrl+Shift+3                        repeat=false hotkey-overlay-title="Скриншот окна" { spawn-sh "noctalia msg screenshot-window"; }
+    Mod+Shift+S                         repeat=false allow-inhibiting=false hotkey-overlay-title="Скриншот области с редактором" { spawn-sh "niri msg action screenshot"; }
+    Print                               repeat=false allow-inhibiting=false hotkey-overlay-title="Скриншот области с редактором" { spawn-sh "niri msg action screenshot"; }
+    Ctrl+Shift+2                        repeat=false hotkey-overlay-title="Скриншот экрана" { spawn-sh "niri msg action screenshot-screen"; }
+    Ctrl+Shift+3                        repeat=false hotkey-overlay-title="Скриншот окна" { spawn-sh "niri msg action screenshot-window"; }
     Mod+Shift+R                         repeat=false hotkey-overlay-title="Запись области экрана (вкл/выкл)" { spawn-sh "~/.local/bin/furry-record-region"; }
     Mod+Ctrl+Alt+R                      repeat=false allow-inhibiting=false hotkey-overlay-title="Запись всего экрана (вкл/выкл)" { spawn-sh "~/.local/bin/furry-record-screen"; }
-    Mod+Shift+C                         repeat=false hotkey-overlay-title="Пипетка цвета" { spawn-sh "color=$(hyprpicker -a); [ -n \"$color\" ] && noctalia msg notification-show 'Цвет скопирован' \"$color\""; }
+    Mod+Shift+C                         repeat=false hotkey-overlay-title="Пипетка цвета" { spawn-sh "color=$(hyprpicker -a); [ -n \"$color\" ] && notify-send 'Цвет скопирован' \"$color\""; }
 
     // ─── Emergency & Display Power ───
     Mod+Escape                          allow-inhibiting=false hotkey-overlay-title="Снять захват клавиш (игры)" { toggle-keyboard-shortcuts-inhibit; }

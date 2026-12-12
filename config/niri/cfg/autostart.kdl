@@ -3,8 +3,14 @@
 // ✝ V intro first, before anything else draws (off: ✝ Hub → ✝ Интро)
 spawn-sh-at-startup "~/.local/bin/furry-niri-intro login"
 
-// Noctalia (bar, wallpaper) waits until the intro covers the screen (max 3 s), so the desktop never flashes first
-spawn-sh-at-startup "[ -e ~/.config/furry-niri/intro-off ] || for i in $(seq 30); do niri msg layers | grep -q vendetta-intro && break; sleep 0.1; done; exec env -u LC_ALL LC_TIME=en_US.UTF-8 noctalia"
+// 🖼 wallpaper from the very first frame: swaybg draws the current picture at once,
+// and quits as soon as Noctalia's own wallpaper is on screen (no gray, no fade-in).
+// Not while your own intro video plays: the screen stays black until the video, no wallpaper flashing
+spawn-sh-at-startup "[ ! -e ~/.config/furry-niri/intro-off ] && v=$(cat ~/.config/furry-niri/intro-video 2>/dev/null) && [ -f \"$v\" ] && exit 0; w=$(cat ~/.config/furry-niri/last-wallpaper 2>/dev/null); [ -f \"$w\" ] && command -v swaybg >/dev/null || exit 0; swaybg -m fill -i \"$w\" & p=$!; for i in $(seq 150); do niri msg layers | grep -q noctalia-wallpaper && break; sleep 0.1; done; sleep 1; kill $p"
+
+// Noctalia (bar, wallpaper) starts after the intro: own video -> when it has finished playing (max 2 min);
+// the standard intro -> as soon as it covers the screen (max 3 s), so the desktop never flashes first
+spawn-sh-at-startup "[ -e ~/.config/furry-niri/intro-off ] || { m=\"$XDG_RUNTIME_DIR/vendetta-intro-video\"; for i in $(seq 30); do [ -e \"$m\" ] && break; niri msg layers | grep -q vendetta-intro && break; sleep 0.1; done; for i in $(seq 1200); do p=$(cat \"$m\" 2>/dev/null) && kill -0 \"$p\" 2>/dev/null || break; sleep 0.1; done; }; exec env -u LC_ALL LC_TIME=en_US.UTF-8 $HOME/.local/bin/noctalia"
 
 // 🎞 live (video) wallpaper, if one was chosen
 
@@ -21,3 +27,6 @@ spawn-sh-at-startup "sleep 15; [ -w /var/lib/vendetta-greeter/theme ] && exec ~/
 
 // 🖥 first login on a fresh system: no graphics driver yet → a terminal opens and installs it (once)
 spawn-sh-at-startup "sleep 8; exec ~/.local/bin/vendetta-drivers firstboot"
+
+// 🗕 minimize helper: a click on a minimized window in the taskbar brings it back onto the desktop you are on
+spawn-sh-at-startup "exec ~/.local/bin/furry-niri-min watch"

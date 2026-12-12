@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ✝ VENDETTA OS — installer for CachyOS / Arch
-# Niri 26.04 + Noctalia v5, binds from AngelOS-Dotfiles, wallpaper-driven colors.
+# Niri 26.04 + Noctalia on Quickshell (own patched copy), binds from AngelOS-Dotfiles, wallpaper-driven colors.
 #
 #   ./install.sh               interactive (choose skin)
 #   ./install.sh --hacker      hacker skin (matrix crosses), no questions
@@ -72,7 +72,7 @@ ${G}
         ✝     ${W}└──────┘${G}    ██║ ╚████║██║██║  ██║██║    ${W}└──────┘${G}     ✝
                           ╚═╝  ╚═══╝╚═╝╚═╝  ╚═╝╚═╝
 ${R}      ✚ ━━━━━━━━━━━━  F U R R Y   N I R I   R I C E  ━━━━━━━━━━━━ ✚${N}
-${g}          niri + noctalia v5 · AngelOS binds · wallpaper colors${N}
+${g}          niri + noctalia · quickshell · wallpaper colors${N}
 
 EOF
 }
@@ -117,11 +117,13 @@ if ((DRY)); then warn "DRY-RUN: ничего не меняется"; fi
 
 # ── packages ────────────────────────────────────────────────
 PKGS=(
-  niri noctalia xwayland-satellite xdg-desktop-portal-gnome xdg-desktop-portal-gtk
+  niri xwayland-satellite xdg-desktop-portal-gnome xdg-desktop-portal-gtk
   kitty alacritty fuzzel fastfetch btop cava nautilus firefox qt6ct
   ttf-jetbrains-mono-nerd noto-fonts-cjk breeze-icons adw-gtk-theme wl-clipboard wtype
   imagemagick yt-dlp ffmpeg python-gobject python-cairo gtk4 gtk4-layer-shell libadwaita libnotify
-  zenity hyprpicker mpvpaper wf-recorder slurp grim cliphist brightnessctl playerctl
+  zenity hyprpicker mpvpaper wf-recorder slurp grim cliphist brightnessctl playerctl swaybg
+  # Noctalia on Quickshell: video/sound in panels, monitor brightness, night light, screen list, its font
+  qt6-multimedia ddcutil wlsunset wlr-randr ttf-roboto python
 )
 # ✝ the base of the system itself: on a bare CachyOS / Arch (no desktop installed) nothing of this is there,
 # on a system that had KDE Plasma it came with Plasma — Vendetta OS must not depend on that.
@@ -217,13 +219,20 @@ if ((DO_PKGS)); then
   done
   ok "Пакеты: готово"
 fi
+# ✝ Noctalia runs on Quickshell: the bar / panels are our own patched copy in ~/.config/quickshell/noctalia-shell,
+# it only needs the `qs` runtime (Noctalia's Quickshell fork with blur support; plain quickshell as a fallback)
+if ((DO_PKGS)) && ((!DRY)) && ! command -v qs >/dev/null; then
+  log "Ставлю Quickshell для панели Noctalia (сборка из AUR, несколько минут)…"
+  aur_install noctalia-qs-legacy-v4 || aur_install noctalia-qs || sudo pacman -S --needed --noconfirm quickshell \
+    || warn "Quickshell не поставился — панель не запустится. Вручную: paru -S noctalia-qs-legacy-v4"
+fi
 # ~/Pictures, ~/Music, ~/Downloads… (a bare system has no home folders yet)
 if ((!DRY)) && command -v xdg-user-dirs-update >/dev/null; then xdg-user-dirs-update >/dev/null 2>&1 || true; fi
 # niri / Noctalia at least as new as the rice owner's: older ones don't know the newer effects and settings
 # (niri even ignores the whole config then). Full system upgrade = the safe way on Arch (no partial upgrades).
 if ((!DRY)) && [[ -t 0 ]] && [[ -f "$SRC/state/current.env" ]]; then
   NEED_UP=()
-  for pk in niri noctalia; do
+  for pk in niri; do
     want="$(sed -n "s/^OWNER_${pk^^}=\"\(.*\)\"/\1/p" "$SRC/state/current.env")"
     have="$(pacman -Q "$pk" 2>/dev/null | awk '{print $2}')"
     if [[ -n "$want" && -n "$have" ]] && (( $(vercmp "$have" "$want") < 0 )); then NEED_UP+=("$pk $have → $want"); fi
@@ -255,12 +264,13 @@ run mkdir -p "$BACKUP"
 for d in niri noctalia kitty alacritty fastfetch fuzzel; do
   if [[ -e "$CFG/$d" ]]; then run cp -a "$CFG/$d" "$BACKUP/"; fi
 done
+if [[ -e "$CFG/quickshell/noctalia-shell" ]]; then run mkdir -p "$BACKUP/quickshell"; run cp -a "$CFG/quickshell/noctalia-shell" "$BACKUP/quickshell/"; fi
 ok "Бэкап: $BACKUP"
 
 # Save the current wallpaper before Noctalia sees the new configuration.
 LOCAL_WALL=""
 if ((UPDATE)); then
-  LOCAL_WALL="$(noctalia msg wallpaper-get 2>/dev/null || true)"
+  LOCAL_WALL="$("$BIN/noctalia" msg wallpaper-get 2>/dev/null || noctalia msg wallpaper-get 2>/dev/null || true)"
   if [[ ! -f "$LOCAL_WALL" ]]; then
     LOCAL_WALL="$(cat "$STATE_DIR/last-wallpaper" 2>/dev/null || true)"
   fi
@@ -272,8 +282,29 @@ run mkdir -p "$CFG" "$BIN" "$APPS" "$WALL_DIR"
 # personal files survive updates: monitor setup, own binds
 KEEP=(niri/cfg/display.kdl niri/cfg/user.kdl niri/cfg/keyboard.kdl niri/cfg/mouse.kdl)
 KEEP_TMP="$(mktemp -d)"
-# your weather city / °C°F live in noctalia/config.toml: carry them over too
-OLD_PLACE="$(awk '/^\[/{p=($0=="[location]"||$0=="[weather]")} p' "$CFG/noctalia/config.toml" 2>/dev/null || true)"
+# your weather city / °C°F, avatar and per-PC wallpaper folders: carry them over
+# (settings.json of Noctalia on Quickshell; city from the old Noctalia v5 config.toml when coming from 2.0)
+OLD_PLACE="$(python3 - "$CFG/noctalia/settings.json" "$CFG/noctalia/config.toml" <<'PYTHON' 2>/dev/null || true
+import json, re, sys
+out = {}
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    out["location"] = d.get("location", {})
+    out["avatar"] = d.get("general", {}).get("avatarImage", "")
+except (OSError, ValueError):
+    try:
+        s = open(sys.argv[2], encoding="utf-8").read()
+        m = re.search(r"(?ms)^\[location\][ \t]*\n(.*?)(?=^\[|\Z)", s)
+        a = re.search(r'(?m)^address\s*=\s*"([^"]*)"', m.group(1)) if m else None
+        if a and a.group(1):
+            out["location"] = {"name": a.group(1), "autoLocate": False}
+        if re.search(r'(?m)^unit\s*=\s*"(f|imperial|fahrenheit)"', s, re.I):
+            out.setdefault("location", {})["useFahrenheit"] = True
+    except OSError:
+        pass
+print(json.dumps(out) if out else "")
+PYTHON
+)"
 for k in "${KEEP[@]}"; do
   if [[ -f "$CFG/$k" ]]; then mkdir -p "$KEEP_TMP/$(dirname "$k")"; cp -a "$CFG/$k" "$KEEP_TMP/$k"; fi
 done
@@ -281,6 +312,10 @@ for d in niri noctalia kitty alacritty fastfetch fuzzel; do
   run rm -rf "$CFG/$d"
   run cp -a "$SRC/config/$d" "$CFG/$d"
 done
+# the bar / panels: our patched Noctalia on Quickshell (other Quickshell configs in ~/.config/quickshell stay)
+run mkdir -p "$CFG/quickshell"
+run rm -rf "$CFG/quickshell/noctalia-shell"
+run cp -a "$SRC/config/quickshell/noctalia-shell" "$CFG/quickshell/noctalia-shell"
 if ((!DRY)); then
   cp -a "$KEEP_TMP/." "$CFG/" 2>/dev/null || true
 fi
@@ -311,17 +346,28 @@ if [[ -z "$MON" ]]; then
     fi
   done
 fi
-for DW in "$CFG/noctalia/desktop-widgets.toml" "$CFG/noctalia/owner-settings.toml"; do
+for DW in "$CFG/noctalia/settings.json" "$CFG/noctalia/user-templates.toml"; do
   if ((!DRY)) && [[ -f "$DW" ]]; then
     sed -i "s#@HOME@#$HOME#g" "$DW"
-    if grep -q "@OUTPUT@" "$DW"; then
-      if [[ -n "$MON" ]]; then sed -i "s/@OUTPUT@/$MON/g" "$DW"
-      else rm -f "$DW"; fi
-    fi
+    if [[ -n "$MON" ]] && grep -q "@OUTPUT@" "$DW"; then sed -i "s/@OUTPUT@/$MON/g" "$DW"; fi
   fi
 done
-if ((!DRY)) && [[ -n "$OLD_PLACE" ]]; then
-  printf '\n%s\n' "$OLD_PLACE" >> "$CFG/noctalia/config.toml"
+if ((!DRY)) && [[ -f "$CFG/noctalia/settings.json" ]]; then
+  python3 - "$CFG/noctalia/settings.json" "$OLD_PLACE" "$MON" <<'PYTHON' || true
+import json, sys
+p, old, mon = sys.argv[1], sys.argv[2], sys.argv[3]
+d = json.load(open(p, encoding="utf-8"))
+if old:
+    o = json.loads(old)
+    d.setdefault("location", {}).update(o.get("location", {}))
+    if o.get("avatar"):
+        d.setdefault("general", {})["avatarImage"] = o["avatar"]
+# no monitor name known (installing outside niri): the desktop widgets go to every screen's default
+if not mon:
+    dw = d.get("desktopWidgets", {})
+    dw["monitorWidgets"] = [m for m in dw.get("monitorWidgets", []) if m.get("name") != "@OUTPUT@"]
+open(p, "w", encoding="utf-8").write(json.dumps(d, indent=4, ensure_ascii=False) + "\n")
+PYTHON
 fi
 run mkdir -p "$CFG/kitty/themes" "$CFG/alacritty/themes"
 # empty theme stubs so kitty/alacritty start before noctalia generates colors
@@ -389,16 +435,13 @@ else
   DEFAULT_WALL="$WALL_DIR/01-twilight-furry-street.png"
 fi
 if ((!DRY)); then
-  sed -i "s#@HOME@#$HOME#g" "$CFG/noctalia/config.toml"
   # 🔄 wallpaper rotation every 10 min: on, unless THIS PC plays a live video wallpaper (it would change colors under it)
-  python3 - "$CFG/noctalia/config.toml" "$([[ -f "$STATE_DIR/live" ]] && echo false || echo true)" <<'PYTHON' || true
-import re, sys
-p, on = sys.argv[1], sys.argv[2]
-s = open(p).read()
-m = re.search(r"(?ms)^\[wallpaper\.automation\][ \t]*\n(.*?)(?=^\[|\Z)", s)
-if m:
-    body = re.sub(r"(?m)^enabled\s*=.*$", f"enabled            = {on}", m.group(1), count=1)
-    open(p, "w").write(s[: m.start(1)] + body + s[m.end(1):])
+  python3 - "$CFG/noctalia/settings.json" "$([[ -f "$STATE_DIR/live" ]] && echo false || echo true)" <<'PYTHON' || true
+import json, sys
+p, on = sys.argv[1], sys.argv[2] == "true"
+d = json.load(open(p, encoding="utf-8"))
+d.setdefault("wallpaper", {})["automationEnabled"] = on
+open(p, "w", encoding="utf-8").write(json.dumps(d, indent=4, ensure_ascii=False) + "\n")
 PYTHON
   mkdir -p "$STATE_DIR"; echo "$SKIN" > "$STATE_DIR/skin"
 fi
@@ -417,15 +460,19 @@ if [[ -f "$SRC/state/current.env" ]]; then
 fi
 if [[ -f "$LOCAL_WALL" ]]; then DEFAULT_WALL="$LOCAL_WALL"; fi
 if ((!DRY)); then
-  python3 - "$CFG/noctalia/config.toml" "$DEFAULT_WALL" <<'PYTHON'
-import json
-import re
-import sys
-from pathlib import Path
-
-config = Path(sys.argv[1])
-path = json.dumps(sys.argv[2], ensure_ascii=False)
-config.write_text(re.sub(r'(?m)^path = ".*"$', lambda _: f"path = {path}", config.read_text()))
+  # Noctalia on Quickshell keeps the current wallpaper in ~/.cache/noctalia/wallpapers.json
+  python3 - "${XDG_CACHE_HOME:-$HOME/.cache}/noctalia/wallpapers.json" "$DEFAULT_WALL" "$UPDATE" <<'PYTHON' || true
+import json, os, sys
+p, wall, update = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+try:
+    d = json.load(open(p, encoding="utf-8"))
+except (OSError, ValueError):
+    d = {}
+d["defaultWallpaper"] = wall
+if not update:
+    d["wallpapers"] = {}
+os.makedirs(os.path.dirname(p), exist_ok=True)
+json.dump(d, open(p, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
 PYTHON
 fi
 ok "Обои: $(basename "$DEFAULT_WALL")"
@@ -523,14 +570,18 @@ if ((!DRY)) && command -v niri >/dev/null; then
   else
     warn "niri validate нашёл ошибку:"; niri validate -c "$CFG/niri/config.kdl" || true
   fi
-  if [[ -n "${NIRI_SOCKET:-}" ]] && pgrep -x noctalia >/dev/null; then
-    # the config folder was replaced, so make Noctalia re-read everything now
-    "$BIN/furry-niri-widgets" fit >/dev/null 2>&1 || true   # bar fits this screen, nothing under the clock
-    noctalia msg config-reload >/dev/null 2>&1 || true
+  # coming from Noctalia v5 (2.0): swap the running v5 bar for Noctalia on Quickshell right away
+  if [[ -n "${NIRI_SOCKET:-}" ]] && command -v qs >/dev/null && pgrep -x noctalia >/dev/null && ! pgrep -f "qs -c noctalia-shell" >/dev/null; then
+    pkill -x noctalia >/dev/null 2>&1 || true
     sleep 1
-    noctalia msg wallpaper-set "$DEFAULT_WALL" >/dev/null 2>&1 || true
+    setsid -f env -u LC_ALL LC_TIME=en_US.UTF-8 "$BIN/noctalia" >/dev/null 2>&1 < /dev/null || true
+    sleep 3
+  fi
+  if [[ -n "${NIRI_SOCKET:-}" ]] && pgrep -x noctalia >/dev/null; then
+    # Noctalia on Quickshell re-reads settings.json by itself; set the wallpaper and colors now
+    sleep 1
+    "$BIN/noctalia" msg wallpaper-set "$DEFAULT_WALL" >/dev/null 2>&1 || true
     [[ -f "$STATE_DIR/style" ]] && "$BIN/furry-niri-color" apply >/dev/null 2>&1 || true
-    noctalia msg templates-apply >/dev/null 2>&1 || true
     pkill -USR1 -x kitty 2>/dev/null || true
     # same live wallpaper as the owner (or none)
     LIVE="$HOME/Pictures/Wallpapers/Live"

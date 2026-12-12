@@ -20,6 +20,8 @@ try:
     gi.require_version("Gdk", "4.0")
     gi.require_version("GdkPixbuf", "2.0")
     from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
+    __import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").path.realpath(__file__)))
+    import vendetta_ui as _vui; _vui.install()
 except (ImportError, ValueError) as e:
     print(f"Не удалось открыть настройки: {e}", file=sys.stderr)
     raise SystemExit(1)

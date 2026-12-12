@@ -142,10 +142,10 @@ def set_theme(source, palette):
         open(TOML, "w").write(s[: m.start(1)] + body + s[m.end(1):])
     except (OSError, AttributeError):
         pass
-    if run("pgrep", "-x", "noctalia"):
-        run("noctalia", "msg", "color-scheme-set", *( [source, palette] if palette else [source, "vibrant"] ))
+    if run("pgrep", "-f", "noctalia-shell"):
+        run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "color-scheme-set", *( [source, palette] if palette else [source, "vibrant"] ))
         time.sleep(1)
-        run("noctalia", "msg", "templates-apply")
+        run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "templates-apply")
 
 
 def save_state(v):
@@ -180,7 +180,7 @@ LAST_WALL = os.path.join(CFG, "furry-niri", "last-wallpaper")
 def follow():
     """Noctalia hook on every wallpaper change: style + colors follow the new wallpaper.
     ☢ nuclear wallpapers -> Nuclear Red style, any other -> colors taken from the wallpaper."""
-    wall = os.environ.get("NOCTALIA_WALLPAPER_PATH") or run("noctalia", "msg", "wallpaper-get")
+    wall = os.environ.get("NOCTALIA_WALLPAPER_PATH") or run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "wallpaper-get")
     if not wall:
         return
     if os.path.exists(os.path.join(CFG, "furry-niri", "live")):  # live wallpaper on: switch the video to this wallpaper
@@ -224,8 +224,8 @@ def menu():
     items = [MENU_PICK, MENU_ANY] + [n for n, _ in PRESETS] + [MENU_WALL]
     # Noctalia's launcher when the shell runs; fuzzel only when it doesn't.
     # (Never fall back on an empty answer: that is Esc, or "launcher already open" on a double click.)
-    if run("pgrep", "-x", "noctalia"):
-        choice = run("noctalia", "dmenu", "-p", "Цвет системы", inp="\n".join(items))
+    if run("pgrep", "-f", "noctalia-shell"):
+        choice = run(os.path.expanduser("~/.local/bin/noctalia"), "dmenu", "-p", "Цвет системы", inp="\n".join(items))
     else:
         choice = run("fuzzel", "--dmenu", "-p", "Цвет системы: ", inp="\n".join(items))
     if not choice:

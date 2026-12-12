@@ -3,13 +3,21 @@
 
   furry-niri-hub          show / hide (stays in the background after the first start: opens instantly)
   furry-niri-hub daemon   start hidden in the background (at login)
+  furry-niri-hub custom   open straight on «Кастомизация»
+  furry-niri-hub desk     open straight on the desktop widget editor
+  furry-niri-hub system   open straight on «Система»;  furry-niri-hub games — on «Игры»
 
-Tiles: wallpapers, desktop widget layouts, game mode, auto game mode, colors,
-bar widgets, weather city, languages, hotkeys, login screen.
+Home: Wi-Fi, Bluetooth, weather, game mode, auto games, games & drivers + the «Кастомизация» tile.
+Кастомизация: wallpapers (live, login screen, intro), look (style, colors, glass, window transparency),
+widgets (bar, desktop — with an editor for size / position / layouts), settings (mouse, keyboard, Noctalia, keys).
+All icons are Vendetta's own line icons (vendetta_ui.py), tinted with the live system color.
 """
+import copy
 import datetime
 import fcntl
+import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -18,82 +26,120 @@ HOME = os.path.expanduser("~")
 CFG = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
 RT = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
 ST = os.path.join(CFG, "furry-niri")
+NSET = os.path.join(CFG, "noctalia", "settings.json")
+RULES = os.path.join(CFG, "niri", "cfg", "rules.kdl")
+SOLID = os.path.join(CFG, "niri", "cfg", "solid.kdl")
+MISC = os.path.join(CFG, "niri", "cfg", "misc.kdl")
+PANELFX = os.path.join(CFG, "furry-niri", "panel-fx.json")
+LAYOUTS = os.path.join(ST, "layouts")
 OWNER = os.path.exists(os.path.join(CFG, "systemd", "user", "furry-niri-autopublish.timer"))
+PIDF = os.path.join(RT, "furry-niri-hub.pid")
 
 
 def b(name):
     return os.path.join(BIN, name)
 
 
+def qs(*a):
+    return ["qs", "-c", "noctalia-shell", "ipc", "call", *a]
+
+
+# ───────────────────────────── state ─────────────────────────────
 def state():
     live = os.path.exists(os.path.join(ST, "live"))
     game = os.path.exists(os.path.join(RT, "furry-niri-gamemode"))
     auto = not os.path.exists(os.path.join(ST, "game-auto-off"))
     try:
-        import json
-        n = len(json.load(open(os.path.join(ST, "desktop-widgets.json"))).get("widgets", []))
-    except (OSError, ValueError, AttributeError):
-        n = None
-    try:
         wall = os.path.basename(open(os.path.join(ST, "last-wallpaper")).read().strip())
-        wall = os.path.splitext(wall)[0].lstrip("0123456789-").replace("-", " ") or "—"
+        wall = os.path.splitext(wall)[0].lstrip("0123456789-").replace("-", " ").replace("_", " ") or "—"
     except OSError:
         wall = "—"
-    return live, game, auto, n, wall
+    return live, game, auto, wall
 
 
-def tiles():
-    live, game, auto, n, wall = state()
+def load_settings():
     try:
-        solid = "opacity" in open(os.path.join(CFG, "niri", "cfg", "solid.kdl")).read()
+        return json.load(open(NSET))
+    except (OSError, ValueError):
+        return None
+
+
+def save_settings(d):
+    tmp = NSET + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, NSET)
+
+
+def is_solid():
+    try:
+        return "opacity" in open(SOLID).read()
     except OSError:
-        solid = False
-    daily = os.path.exists(os.path.join(ST, "daily-on"))
-    intro = not os.path.exists(os.path.join(ST, "intro-off"))
-    update = (("📤", "Опубликовать", "Опубликовать мои изменения в своём репозитории GitHub", [b("furry-niri-publish"), "--auto"])
-              if OWNER else None)
-    return [
-        ("🖼", "Обои", wall, ["noctalia", "msg", "panel-toggle", "wallpaper"]),
-        ("✨", "Студия обоев", "любые обои + эффекты, фильтры, анимация", [b("furry-niri-wallfx")]),
-        ("🎞", "Живые обои", "включены — нажми, чтобы выключить" if live else "выключены — нажми, чтобы включить",
-         [b("furry-niri-live"), "toggle"]),
-        ("📼", "Выбрать видео", "конкретные живые обои / перемешать", [b("furry-niri-live")]),
-        ("➕", "Свои обои", "видео или картинка с компьютера", [b("furry-niri-live"), "add"]),
-        ("▦", "Виджеты", (f"на столе: {n} — выбрать раскладку" if n is not None else "выбрать раскладку"),
-         [b("furry-niri-widgets"), "pick"]),
-        ("🎮", "Игровой режим", "ВКЛ — всё лишнее выключено" if game else "выкл · Mod+G", [b("furry-niri-game"), "toggle"]),
-        ("🤖", "Авто-игры", "сам включается при запуске игры" if auto else "только вручную",
-         [b("furry-niri-game"), "auto", "off" if auto else "on"]),
-        ("👁", "Убрать / вернуть", "все виджеты с рабочего стола", [b("furry-niri-widgets"), "toggle"]),
-        ("☢", "Стиль", "Nuclear Red ↔ цвета из обоев", [b("furry-niri-skin"), "toggle"]),
-        ("🎨", "Цвет системы", "любой цвет / пипетка с обоев", [b("furry-niri-color")]),
-        ("💧", "Пипетка", "взять цвет системы прямо с обоев", [b("furry-niri-color"), "pick"]),
-        ("🧩", "Панель", "что показывать на верхней панели", [b("furry-niri-widgets")]),
-        ("☁", "Погода", "свой город, °C / °F", [b("furry-niri-weather")]),
-        ("📶", "Wi-Fi", "выбор сети, пароль, сигнал", [b("furry-niri-wifi")]),
-        ("🌐", "Языки", "раскладки клавиатуры", [b("furry-niri-lang")]),
-        ("🖱", "Мышь и действия", "курсор, мышь, тачпад, крышка ноутбука", [b("furry-niri-system-settings"), "cursor"]),
-        ("⌨", "Клавиши", "шпаргалка всех горячих клавиш", ["niri", "msg", "action", "show-hotkey-overlay"]),
-        ("🪟", "Окна", "обычные, без прозрачности — нажми для стекла" if solid else "стеклянные — нажми для обычных",
-         [b("furry-niri-glass"), "toggle"]),
-        ("📅", "Обои дня", "вкл — каждый день новые" if daily else "выкл — нажми, чтобы включить",
-         [b("furry-niri-daily"), "off" if daily else "on"]),
-        ("✝", "Интро", "ИНТРО ОТ МАКСОСИКА",
-         [b("furry-niri-intro"), "settings"]),
-        ("🎮", "Игры и драйверы", "драйвер видеокарты, Steam, Lutris, Heroic…", [b("vendetta-games")]),
-        ("🔐", "Экран входа", "фон, видео, цвета, часы, стиль — без KDE", [b("vendetta-login-settings")]),
-        ("🧩", "Настройки панели", "Noctalia: панель, тема, уведомления, док…", ["noctalia", "msg", "settings-toggle"]),
-        *([update] if update else []),
-    ]
+        return False
 
 
-MODES = [("normal", "✝ Обычный"), ("film", "🎬 Кино"), ("night", "🌙 Ночь"), ("focus", "🧘 Фокус")]
+def read_opacity():
+    try:
+        s = open(RULES).read()
+        a = re.search(r"// Transparency[^\n]*\nwindow-rule \{\s*opacity ([0-9.]+)", s)
+        i = re.search(r"match is-active=false\s*\n\s*opacity ([0-9.]+)", s)
+        return float(a.group(1)) if a else 0.86, float(i.group(1)) if i else 0.76
+    except (OSError, ValueError):
+        return 0.86, 0.76
+
+
+def write_opacity(active, inactive):
+    s = open(RULES).read()
+    s = re.sub(r"(// Transparency[^\n]*\nwindow-rule \{\s*opacity )[0-9.]+", lambda m: m.group(1) + f"{active:.2f}", s, count=1)
+    s = re.sub(r"(match is-active=false\s*\n\s*opacity )[0-9.]+", lambda m: m.group(1) + f"{inactive:.2f}", s, count=1)
+    with open(RULES + ".tmp", "w") as f:
+        f.write(s)
+    os.replace(RULES + ".tmp", RULES)  # niri reloads by itself
+
+
+def read_fx():
+    fx = {"blur": True, "dim": 0.22}
+    try:
+        fx.update(json.load(open(PANELFX)))
+    except (OSError, ValueError):
+        pass
+    return fx
+
+
+def write_fx(fx):
+    fx = {**read_fx(), **fx}  # keep the other keys (strength…)
+    os.makedirs(os.path.dirname(PANELFX), exist_ok=True)
+    with open(PANELFX + ".tmp", "w") as f:
+        json.dump(fx, f)
+    os.replace(PANELFX + ".tmp", PANELFX)  # Noctalia watches it
+
+
+def read_strength():
+    """niri blur strength 1..10 (from offset in misc.kdl)."""
+    try:
+        m = re.search(r"(?ms)^blur \{.*?offset ([0-9.]+)", open(MISC).read())
+        return max(1, min(10, round((float(m.group(1)) - 1.0) / 0.5)))
+    except (OSError, AttributeError, ValueError):
+        return 4
+
+
+def write_strength(v):
+    s = open(MISC).read()
+    s = re.sub(r"(?ms)(^blur \{.*?passes )\d+", lambda m: m.group(1) + ("2" if v <= 6 else "3"), s, count=1)
+    s = re.sub(r"(?ms)(^blur \{.*?offset )[0-9.]+", lambda m: m.group(1) + f"{1.0 + v * 0.5:.1f}", s, count=1)
+    with open(MISC + ".tmp", "w") as f:
+        f.write(s)
+    os.replace(MISC + ".tmp", MISC)  # niri reloads by itself
+    write_fx({"strength": v})  # the control-center slider follows
+
+
 _cpu = [0, 0]
 
 
 def stats():
-    """CPU %, RAM, CPU temperature, uptime — read straight from /proc and /sys (no tools needed)."""
+    """[(icon, text)] — CPU, RAM, temperature, uptime straight from /proc and /sys."""
     out = []
     try:
         v = list(map(int, open("/proc/stat").readline().split()[1:]))
@@ -101,175 +147,414 @@ def stats():
         d_idle, d_tot = idle - _cpu[0], tot - _cpu[1]
         _cpu[:] = [idle, tot]
         if d_tot > 0 and d_tot != tot:
-            out.append(f"CPU {100 * (1 - d_idle / d_tot):.0f}%")
+            out.append(("cpu", f"{100 * (1 - d_idle / d_tot):.0f}%"))
     except (OSError, ValueError, IndexError):
         pass
     try:
         m = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo")}
-        out.append(f"RAM {(m['MemTotal'] - m['MemAvailable']) / 1048576:.1f} / {m['MemTotal'] / 1048576:.0f} GiB")
+        out.append(("ram", f"{(m['MemTotal'] - m['MemAvailable']) / 1048576:.1f} / {m['MemTotal'] / 1048576:.0f} GiB"))
     except (OSError, KeyError, ValueError):
         pass
     try:
         import glob
         for h in glob.glob("/sys/class/hwmon/hwmon*"):
             if open(h + "/name").read().strip() in ("k10temp", "coretemp", "zenpower"):
-                out.append(f"🌡 {int(open(h + '/temp1_input').read()) / 1000:.0f}°C")
+                out.append(("temp", f"{int(open(h + '/temp1_input').read()) / 1000:.0f}°C"))
                 break
     except (OSError, ValueError):
         pass
     try:
         up = int(float(open("/proc/uptime").read().split()[0]))
-        out.append(f"⏱ {up // 3600} ч {up % 3600 // 60} мин")
+        out.append(("uptime", f"{up // 3600} ч {up % 3600 // 60} мин"))
     except (OSError, ValueError):
         pass
-    return "   ·   ".join(out)
+    return out
 
 
-PIDF = os.path.join(RT, "furry-niri-hub.pid")
+# ───────────────────────────── tiles ─────────────────────────────
+def term(*cmd, hold=True):
+    """Run a command in a terminal window (kitty, else alacritty / foot)."""
+    import shutil
+    for t, pre in (("kitty", ["kitty", "--hold"] if hold else ["kitty"]), ("alacritty", ["alacritty", "--hold", "-e"]),
+                   ("foot", ["foot", "--hold"])):
+        if shutil.which(t):
+            return pre + list(cmd)
+    return list(cmd)
 
 
-def poke():
+def quick_tiles():
+    _, game, _, _ = state()
+    return [
+        ("wifi", "Wi-Fi", "сети и пароль", [b("furry-niri-wifi")], False),
+        ("bluetooth", "Bluetooth", "наушники, мышь", qs("bluetooth", "togglePanel"), False),
+        ("weather", "Погода", "свой город, °C / °F", [b("furry-niri-weather")], False),
+        ("game", "Игровой режим", "ВКЛ" if game else "выкл · Mod+G", [b("furry-niri-game"), "toggle"], game),
+        ("dnd", "Не беспокоить", "уведомления вкл / выкл", qs("notifications", "toggleDND"), False),
+        ("lock", "Блокировка", "Mod+Alt+L", qs("lockScreen", "lock"), False),
+    ]
+
+
+def system_sections():
+    import shutil
+    mon = term("btop", hold=False) if shutil.which("btop") else (["missioncenter"] if shutil.which("missioncenter")
+                                                                  else term("top", hold=False))
+    t = [
+        ("wifi", "Сеть и устройства", [
+            ("wifi", "Wi-Fi", "выбор сети, пароль, сигнал", [b("furry-niri-wifi")], False),
+            ("bluetooth", "Bluetooth", "устройства, наушники, мышь", qs("bluetooth", "togglePanel"), False),
+            ("sound", "Звук", "выход, микрофон, громкость", qs("settings", "toggleTab", "audio"), False),
+            ("display", "Экран", "яркость, ночной свет", qs("settings", "toggleTab", "display"), False),
+        ]),
+        ("system", "Система", [
+            ("bell", "Уведомления", "где, сколько держать, звуки", qs("settings", "toggleTab", "notifications"), False),
+            ("sleep", "Питание и сон", "блокировка и сон при простое", qs("settings", "toggleTab", "idle"), False),
+            ("power", "Ноутбук", "что делать при закрытии крышки", [b("furry-niri-system-settings"), "laptop"], False),
+            ("weather", "Место и погода", "город, °C / °F", [b("furry-niri-weather")], False),
+            ("chart", "Монитор ресурсов", "процессор, память, процессы", mon, False),
+            ("pulse", "Диагностика", "проверить звук, сеть, драйверы", term(b("vendetta-doctor")), False),
+            ("info", "О системе", "версия, обновления Noctalia", qs("settings", "toggleTab", "about"), False),
+        ]),
+        ("lock", "Сеанс", [
+            ("lock", "Блокировка", "Mod+Alt+L", qs("lockScreen", "lock"), False),
+            ("power", "Питание", "выключить, перезагрузить, выйти", qs("sessionMenu", "toggle"), False),
+            ("screenshot", "Скриншот", "выделить область · Print", ["niri", "msg", "action", "screenshot"], False),
+            ("display", "Снимок экрана", "весь экран целиком", ["niri", "msg", "action", "screenshot-screen"], False),
+        ]),
+    ]
+    if OWNER:
+        t[1][2].append(("upload", "Опубликовать", "мои изменения на GitHub", [b("furry-niri-publish"), "--auto"], False))
+    return t
+
+
+def games_sections():
+    import shutil
+    live, game, auto, _ = state()
+    launch = []
+    for ico, name, binname, pkg, sub in (("store", "Steam", "steam", "steam", "магазин и библиотека"),
+                                         ("joystick", "Lutris", "lutris", "lutris", "любые игры, Wine, эмуляторы"),
+                                         ("shield", "Heroic", "heroic", "heroic", "Epic Games, GOG, Amazon")):
+        if shutil.which(binname):
+            launch.append((ico, name, sub, [binname], False))
+        else:
+            launch.append((ico, name, "не установлен — нажми, чтобы поставить",
+                           term(b("vendetta-drivers"), "games", pkg), False))
+    return [
+        ("game", "Режим", [
+            ("game", "Игровой режим", "ВКЛ — всё лишнее выключено" if game else "выкл · Mod+G",
+             [b("furry-niri-game"), "toggle"], game),
+            ("auto", "Авто-игры", "сам включается при запуске игры" if auto else "только вручную",
+             [b("furry-niri-game"), "auto", "off" if auto else "on"], auto),
+        ]),
+        ("store", "Лаунчеры", launch),
+        ("gpu", "Драйверы", [
+            ("drivers", "Игры и драйверы", "полное окно: драйверы, лаунчеры, утилиты", [b("vendetta-games")], False),
+            ("gpu", "Видеодрайвер", "поставить / обновить + 32-бит для игр",
+             term(b("vendetta-drivers"), "drivers"), False),
+            ("download", "Все драйверы", "видео, звук, Wi-Fi, Bluetooth, прошивки", term(b("vendetta-drivers"), "all"),
+             False),
+            ("shield", "Fortnite / античит", "проверить Easy Anti-Cheat", term(b("vendetta-drivers"), "fortnite-status"),
+             False),
+        ]),
+    ]
+
+
+def driver_status():
+    """[(ok, text)] from `vendetta-drivers status` (quick, no password)."""
+    try:
+        out = subprocess.run([b("vendetta-drivers"), "status"], capture_output=True, text=True, timeout=6).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    res = []
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", out).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        ok = None
+        if line[0] in "✔✓":
+            ok = True
+        elif line[0] in "✖✗✘":
+            ok = False
+        res.append((ok, line.lstrip("✔✓✖✗✘•·- ").strip()))
+    return res[:10]
+
+
+def custom_sections():
+    live, _, _, wall = state()
+    daily = os.path.exists(os.path.join(ST, "daily-on"))
+    intro = not os.path.exists(os.path.join(ST, "intro-off"))
+    solid = is_solid()
+    d = load_settings() or {}
+    desk_on = (d.get("desktopWidgets") or {}).get("enabled", True)
+    a, i = read_opacity()
+    fx = read_fx()
+    return [
+        ("wallpaper", "Обои", [
+            ("wallpaper", "Обои", wall, qs("wallpaper", "toggle"), False),
+            ("studio", "Студия обоев", "эффекты, фильтры, анимация", [b("furry-niri-wallfx")], False),
+            ("live", "Живые обои", "включены" if live else "выключены", [b("furry-niri-live"), "toggle"], live),
+            ("reel", "Выбрать видео", "конкретные живые обои", [b("furry-niri-live")], False),
+            ("add-wall", "Свои обои", "видео или картинка с компьютера", [b("furry-niri-live"), "add"], False),
+            ("daily", "Обои дня", "каждый день новые" if daily else "выключены",
+             [b("furry-niri-daily"), "off" if daily else "on"], daily),
+            ("login", "Экран входа", "фон и видео вне сеанса, часы, стиль", [b("vendetta-login-settings")], False),
+            ("intro", "Интро", "включено" if intro else "выключено", [b("furry-niri-intro"), "settings"], intro),
+        ]),
+        ("palette", "Оформление", [
+            ("style", "Стиль", "Nuclear Red ↔ цвета из обоев", [b("furry-niri-skin"), "toggle"], False),
+            ("palette", "Цвет системы", "любой цвет", [b("furry-niri-color")], False),
+            ("picker", "Пипетка", "взять цвет прямо с обоев", [b("furry-niri-color"), "pick"], False),
+            ("windows", "Окна", "обычные, без стекла" if solid else "стеклянные", [b("furry-niri-glass"), "toggle"],
+             not solid),
+            ("opacity", "Прозрачность окон", f"активное {a * 100:.0f}% · фон {i * 100:.0f}%", "page:opacity", False),
+            ("focus", "Размытие", ("вкл" if fx["blur"] else "выкл") + f" · сила {read_strength()} · затемнение {fx['dim'] * 100:.0f}%",
+             "page:blur", fx["blur"]),
+        ]),
+        ("layout", "Виджеты", [
+            ("bar", "Виджеты на панели задач", "что показывать на верхней панели", qs("settings", "toggleTab", "bar"),
+             False),
+            ("desk", "Виджеты на рабочем столе", "добавить, размер, положение, раскладки", "page:desk", False),
+            ("move", "Двигать мышкой", "перетаскивать виджеты на столе", qs("desktopWidgets", "edit"), False),
+            ("eye", "Убрать / вернуть", "виджеты показаны" if desk_on else "виджеты скрыты",
+             qs("desktopWidgets", "toggle"), desk_on),
+        ]),
+        ("settings", "Настройки", [
+            ("mouse", "Мышь и курсор", "курсор, скорость, тачпад", [b("furry-niri-system-settings"), "cursor"], False),
+            ("language", "Клавиатура и языки", "раскладки, переключение", [b("furry-niri-lang")], False),
+            ("power", "Ноутбук", "что делать при закрытии крышки", [b("furry-niri-system-settings"), "laptop"], False),
+            ("panel", "Noctalia", "панель, уведомления, тема, звук", qs("settings", "toggle"), False),
+            ("keys", "Горячие клавиши", "шпаргалка всех сочетаний", ["niri", "msg", "action", "show-hotkey-overlay"],
+             False),
+        ]),
+    ]
+
+
+MODES = [("normal", "mode-normal", "Обычный"), ("film", "film", "Кино"), ("night", "night", "Ночь"),
+         ("focus", "focus", "Фокус")]
+
+WTYPES = [("Clock", "clock", "Часы"), ("Weather", "weather", "Погода"), ("MediaPlayer", "media", "Плеер"),
+          ("AudioVisualizer", "wave", "Визуализатор"), ("SystemStat", "cpu", "Монитор системы")]
+STATS = [("CPU", "Процессор"), ("GPU", "Видеокарта"), ("Memory", "Память"), ("Network", "Сеть")]
+CLOCKS = [("digital", "Цифровые"), ("analog", "Стрелочные"), ("minimal", "Минимальные"), ("binary", "Двоичные")]
+
+
+# ───────────────────────────── CSS ─────────────────────────────
+def dynamic_css():
+    import vendetta_ui as vui
+    t = vui.theme()
+    p, s, surf = t["primary"], t["secondary"], t["surface"]
+    pr = vui.rgb(p)
+    lum = sum(w * c for w, c in zip((0.299, 0.587, 0.114), vui.rgb(surf))) / 255
+    base = surf if lum < 0.22 else vui.mix(p, "#0a0a0e", 0.90)
+    bg1, bg2, bg3 = vui.mix(base, p, 0.08), vui.mix(base, "#000000", 0.35), vui.mix(base, s, 0.14)
+    tile, hov, card, brd = vui.mix(base, p, 0.10), vui.mix(base, p, 0.22), vui.mix(base, p, 0.07), vui.mix(base, p, 0.30)
+    txt, sub = vui.mix(p, "#f8f8fc", 0.90), vui.mix(p, "#cdc8d2", 0.65)
+    foot = vui.mix(p, "#8c8791", 0.55)
+    on_p = "#0b0507" if sum(w * c for w, c in zip((0.299, 0.587, 0.114), pr)) > 120 else "#ffffff"
+    rgba = lambda h, a: "rgba(%d, %d, %d, %.2f)" % (*vui.rgb(h), a)
+    return f"""
+      window {{ background: linear-gradient(160deg, {bg1} 0%, {bg2} 55%, {bg3} 100%); color: {txt}; }}
+      .title {{ color: {p}; font-size: 220%; font-weight: 900; letter-spacing: 10px; }}
+      .ptitle {{ color: {p}; font-size: 170%; font-weight: 900; letter-spacing: 4px; }}
+      .quote {{ color: {sub}; font-style: italic; letter-spacing: 2px; }}
+      .tile {{ background: {rgba(tile, .86)}; border: 1px solid {brd}; border-radius: 14px; padding: 12px 9px; }}
+      .tile:hover {{ border-color: {p}; background: {rgba(hov, .92)}; box-shadow: 0 0 18px {rgba(p, .35)}; }}
+      .tile.on {{ border-color: {p}; box-shadow: inset 0 0 0 1px {p}; }}
+      .tile.big {{ background: linear-gradient(120deg, {rgba(vui.mix(base, p, .30), .95)}, {rgba(vui.mix(base, s, .22), .95)});
+                  border: 1px solid {p}; padding: 18px; }}
+      .tile.big:hover {{ box-shadow: 0 0 26px {rgba(p, .45)}; }}
+      .hero {{ background: linear-gradient(135deg, {rgba(vui.mix(base, p, .34), .96)} 0%, {rgba(vui.mix(base, s, .18), .96)} 100%);
+               border: 1px solid {rgba(p, .75)}; border-radius: 18px; padding: 20px 18px; }}
+      .hero:hover {{ border-color: {p}; box-shadow: 0 0 30px {rgba(p, .45)}; }}
+      .hero.on {{ box-shadow: inset 0 0 0 2px {p}; }}
+      .heroname {{ color: {txt}; font-weight: 900; font-size: 135%; letter-spacing: 3px; }}
+      .line {{ background: {rgba(p, .35)}; min-height: 1px; }}
+      .stline {{ color: {txt}; }}
+      .name {{ color: {txt}; font-weight: bold; font-size: 112%; }}
+      .bigname {{ color: {txt}; font-weight: 900; font-size: 150%; letter-spacing: 3px; }}
+      .sub {{ color: {sub}; font-size: 88%; }}
+      .sect {{ color: {p}; font-weight: 900; font-size: 118%; letter-spacing: 3px; margin-top: 6px; }}
+      .card {{ background: {rgba(card, .90)}; border: 1px solid {brd}; border-radius: 16px; padding: 12px; }}
+      .thumb {{ border-radius: 10px; }}
+      .stat {{ color: {txt}; font-family: monospace; font-size: 105%; }}
+      .wall {{ color: {p}; font-weight: bold; font-size: 120%; }}
+      .mode, .btn {{ background: {rgba(vui.mix(base, p, .14), .90)}; color: {txt}; border: 1px solid {brd};
+                    border-radius: 10px; padding: 6px 14px; }}
+      .mode:hover, .btn:hover {{ border-color: {p}; }}
+      .mode.on, .btn.accent {{ background: {p}; color: {on_p}; font-weight: bold; }}
+      .back {{ background: transparent; color: {txt}; border: 1px solid {brd}; border-radius: 10px; padding: 4px 10px; }}
+      checkbutton check:checked {{ background: {p}; border-color: {p}; }}
+      .back:hover {{ border-color: {p}; }}
+      .row {{ background: {rgba(card, .90)}; border: 1px solid {brd}; border-radius: 12px; padding: 8px 12px; }}
+      .rowname {{ color: {txt}; font-weight: bold; }}
+      .foot {{ color: {foot}; font-size: 85%; }}
+      spinbutton, dropdown button, entry {{ border-radius: 8px; }}
+      scale highlight {{ background: {p}; }}
+      switch:checked {{ background: {p}; }}
+    """.encode("utf-8")
+
+
+# ───────────────────────────── background daemon plumbing ─────────────────────────────
+def poke(sig=signal.SIGUSR1):
     """Fast path (no GTK import): the Hub already runs in the background -> just tell it to show / hide."""
     try:
         pid = int(open(PIDF).read().split()[0])
         if "furry-niri-hub" not in open(f"/proc/{pid}/cmdline").read():
             return False
-        os.kill(pid, signal.SIGUSR1)
+        os.kill(pid, sig)
         return True
     except (OSError, ValueError, IndexError):
         return False
 
 
-def dynamic_css():
-    """Build Hub CSS from the active wallpaper palette (~/.cache/noctalia-fastfetch-meta.env)."""
-    meta = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache"), "noctalia-fastfetch-meta.env")
-    vals = {}
-    try:
-        for line in open(meta, encoding="utf-8"):
-            if "=" in line:
-                k, v = line.strip().split("=", 1)
-                vals[k.strip()] = v.strip().strip('"').strip("'")
-    except OSError:
-        pass
-
-    def rgb(h, fb):
-        h = (h or "").lstrip("#")
-        if len(h) == 6:
-            try:
-                return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
-            except ValueError:
-                pass
-        return fb
-
-    def mix(a, b, k):
-        return tuple(round(x + (y - x) * k) for x, y in zip(a, b))
-
-    def hx(c):
-        return "#%02x%02x%02x" % tuple(max(0, min(255, int(x))) for x in c)
-
-    p = rgb(vals.get("PRIMARY_HEX"), (255, 36, 66))
-    s = rgb(vals.get("SECONDARY_HEX"), (200, 16, 46))
-    surf = rgb(vals.get("SURFACE_HEX"), (16, 11, 16))
-    lum = (0.299 * surf[0] + 0.587 * surf[1] + 0.114 * surf[2]) / 255.0
-    base = surf if lum < 0.22 else mix(p, (10, 10, 14), 0.90)
-    bg1 = hx(mix(base, p, 0.08))
-    bg2 = hx(mix(base, (0, 0, 0), 0.35))
-    bg3 = hx(mix(base, s, 0.14))
-    tile_bg = mix(base, p, 0.10)
-    tile_hov = mix(base, p, 0.22)
-    card_bg = mix(base, p, 0.07)
-    mode_bg = mix(base, p, 0.14)
-    brd = hx(mix(base, p, 0.30))
-    p_hex = hx(p)
-    txt = hx(mix(p, (248, 248, 252), 0.90))
-    sub = hx(mix(p, (205, 200, 210), 0.65))
-    quote = hx(mix(p, (220, 215, 225), 0.72))
-    foot = hx(mix(p, (140, 135, 145), 0.55))
-    on_p = "#0b0507" if (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) > 120 else "#ffffff"
-    return f"""
-      window {{ background: linear-gradient(160deg, {bg1} 0%, {bg2} 55%, {bg3} 100%); }}
-      .title {{ color: {p_hex}; font-size: 220%; font-weight: 900; letter-spacing: 10px; }}
-      .quote {{ color: {quote}; font-style: italic; letter-spacing: 2px; }}
-      .tile {{ background: rgba({tile_bg[0]}, {tile_bg[1]}, {tile_bg[2]}, 0.86); border: 1px solid {brd}; border-radius: 14px; padding: 9px; }}
-      .tile:hover {{ border-color: {p_hex}; background: rgba({tile_hov[0]}, {tile_hov[1]}, {tile_hov[2]}, 0.92); box-shadow: 0 0 18px rgba({p[0]}, {p[1]}, {p[2]}, 0.35); }}
-      .tile.on {{ border-color: {p_hex}; box-shadow: inset 0 0 0 1px {p_hex}; }}
-      .ico {{ font-size: 200%; }}
-      .name {{ color: {txt}; font-weight: bold; font-size: 115%; }}
-      .sub {{ color: {sub}; font-size: 88%; }}
-      .card {{ background: rgba({card_bg[0]}, {card_bg[1]}, {card_bg[2]}, 0.90); border: 1px solid {brd}; border-radius: 16px; padding: 12px; }}
-      .thumb {{ border-radius: 10px; }}
-      .stats {{ color: {txt}; font-family: monospace; font-size: 105%; }}
-      .wall {{ color: {p_hex}; font-weight: bold; font-size: 120%; }}
-      .mode {{ background: rgba({mode_bg[0]}, {mode_bg[1]}, {mode_bg[2]}, 0.90); color: {txt}; border: 1px solid {brd}; border-radius: 10px; padding: 6px 14px; }}
-      .mode:hover {{ border-color: {p_hex}; }}
-      .mode.on {{ background: {p_hex}; color: {on_p}; font-weight: bold; }}
-      .foot {{ color: {foot}; font-size: 85%; }}
-    """.encode("utf-8")
-
-
 def main(mode="toggle"):
-    """The Hub stays in the background after the first start (Gtk is loaded once), so ✝ / Mod+X open it instantly.
-    mode: toggle (✝ / Mod+X), daemon (start hidden, at login), show (internal: restart after an update)."""
+    start_page = mode if mode in ("custom", "desk", "system", "games") else "home"
+    if mode in ("custom", "desk", "system", "games"):
+        try:
+            open(os.path.join(RT, "furry-niri-hub.page"), "w").write(start_page)
+        except OSError:
+            pass
+        if poke(signal.SIGUSR2):
+            return
     if mode == "toggle" and poke():
         return
     hidden = mode == "daemon"
     lock = open(os.path.join(RT, "furry-niri-hub.lock"), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:  # another Hub is just starting: it will show itself
+    except OSError:
         return
-    early = []  # a ✝ click while Gtk is still loading: remember it instead of dying from the signal
+    early = []
     signal.signal(signal.SIGUSR1, lambda *_: early.append(1))
+    signal.signal(signal.SIGUSR2, lambda *_: early.append(2))
     open(PIDF, "w").write(f"{os.getpid()}\n")
     me = os.path.realpath(__file__)
     born = os.path.getmtime(me)
     import warnings
-    warnings.filterwarnings("ignore", category=DeprecationWarning)  # quiet log: old/new Gtk names both work
+    warnings.filterwarnings("ignore", category=DeprecationWarning)
     import gi
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+    import vendetta_ui as vui
+    vui.install()
 
     css = Gtk.CssProvider()
     css.load_from_data(dynamic_css(), -1)
     Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     app = Gtk.Application(application_id="io.furryniri.Hub")
-    hub = {"win": None, "shown": 0.0, "timer": 0}
+    hub = {"win": None, "shown": 0.0, "timer": 0, "stack": None, "page": start_page, "stats": None}
 
-    def go(_b, cmd):
-        hide()
+    # ── helpers ──
+    def run_cmd(cmd):
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
-    def tick():
-        if hub.get("stats"):
-            hub["stats"].set_label(stats())
-        return True
+    def go(_b, cmd):
+        if isinstance(cmd, str) and cmd.startswith("page:"):
+            return open_page(cmd[5:])
+        hide()
+        run_cmd(cmd)
 
-    def fit(win):
-        """Never bigger than the screen (1366×768 laptops too)."""
-        w, h = 1320, 820
-        try:
-            mons = Gdk.Display.get_default().get_monitors()
-            g = mons.get_item(0).get_geometry()
-            w, h = min(w, int(g.width * 0.94)), min(h, int(g.height * 0.88))
-        except (AttributeError, TypeError):
-            pass
-        win.set_default_size(w, h)
+    def lab(text, cls, **kw):
+        lb = Gtk.Label(label=text, **kw)
+        lb.add_css_class(cls)
+        return lb
 
-    def build(win):
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        for m in ("top", "bottom", "start", "end"):
-            getattr(root, "set_margin_" + m)(22)
-        t = Gtk.Label(label="✝ V E N D E T T A   N I R I ✝")
-        t.add_css_class("title")
-        root.append(t)
+    def icon_label(name, text, cls, size=18, spacing=8):
+        bx = Gtk.Box(spacing=spacing)
+        bx.append(vui.icon(name, size))
+        bx.append(lab(text, cls, xalign=0))
+        return bx
+
+    def tile(ico, name, sub, cmd, on, big=False):
+        btn = Gtk.Button()
+        btn.add_css_class("tile")
+        if on:
+            btn.add_css_class("on")
+        if big:
+            btn.add_css_class("big")
+            h = Gtk.Box(spacing=18, halign=Gtk.Align.CENTER)
+            h.append(vui.icon(ico, 46))
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
+            v.append(lab(name, "bigname", xalign=0))
+            v.append(lab(sub, "sub", xalign=0))
+            h.append(v)
+            btn.set_child(h)
+        else:
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            v.append(vui.icon(ico, 34))
+            for text, cls in ((name, "name"), (sub, "sub")):
+                v.append(Gtk.Label(label=text, wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=22,
+                                   css_classes=[cls]))
+            btn.set_child(v)
+        btn.connect("clicked", go, cmd)
+        return btn
+
+    def hero(ico, name, sub, page, on):
+        btn = Gtk.Button()
+        btn.add_css_class("hero")
+        if on:
+            btn.add_css_class("on")
+        h = Gtk.Box(spacing=16)
+        h.append(vui.icon(ico, 52))
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, valign=Gtk.Align.CENTER)
+        v.append(lab(name, "heroname", xalign=0))
+        v.append(Gtk.Label(label=sub, xalign=0, wrap=True, css_classes=["sub"]))
+        h.append(v)
+        btn.set_child(h)
+        btn.connect("clicked", lambda *_: open_page(page))
+        return btn
+
+    def section(ico, title):
+        bx = Gtk.Box(spacing=10)
+        bx.append(vui.icon(ico, 22))
+        bx.append(lab(title, "sect", xalign=0))
+        ln = Gtk.Box(hexpand=True, valign=Gtk.Align.CENTER)
+        ln.add_css_class("line")
+        bx.append(ln)
+        return bx
+
+    def grid(items, per_line=6):
+        g = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=per_line, min_children_per_line=3,
+                        column_spacing=12, row_spacing=12, homogeneous=True)
+        for it in items:
+            g.append(tile(*it))
+        return g
+
+    def header(title, back=True):
+        h = Gtk.Box(spacing=14)
+        if back:
+            bb = Gtk.Button()
+            bb.add_css_class("back")
+            bx = Gtk.Box(spacing=6)
+            bx.append(vui.icon("back", 18))
+            bx.append(Gtk.Label(label="Назад"))
+            bb.set_child(bx)
+            bb.connect("clicked", lambda *_: open_page("custom" if hub["page"] in ("opacity", "desk", "blur") else "home"))
+            h.append(bb)
+        h.append(lab(title, "ptitle", hexpand=True, xalign=0.5 if not back else 0))
+        return h
+
+    def scroller(child):
+        sc = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        sc.set_child(child)
+        return sc
+
+    def margins(w, m=22):
+        for side in ("top", "bottom", "start", "end"):
+            getattr(w, "set_margin_" + side)(m)
+        return w
+
+    # ── pages ──
+    def page_home():
+        root = margins(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14))
+        tl = Gtk.Box(spacing=14, halign=Gtk.Align.CENTER)
+        tl.append(vui.icon("cross", 34))
+        tl.append(lab("V E N D E T T A   N I R I", "title"))
+        tl.append(vui.icon("cross", 34))
+        root.append(tl)
         today = datetime.date.today()
-        q = ("Remember, remember the fifth of November" if (today.month, today.day) == (11, 5)
-             else "IDEAS ARE BULLETPROOF")
-        ql = Gtk.Label(label=q)
-        ql.add_css_class("quote")
-        root.append(ql)
-        # ── live card: today's wallpaper, the machine, and the mood ──
+        root.append(lab("Remember, remember the fifth of November" if (today.month, today.day) == (11, 5)
+                        else "IDEAS ARE BULLETPROOF", "quote"))
         card = Gtk.Box(spacing=16)
         card.add_css_class("card")
         try:
@@ -282,58 +567,462 @@ def main(mode="toggle"):
         except (OSError, GLib.Error):
             pass
         info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, valign=Gtk.Align.CENTER, hexpand=True)
-        wl = Gtk.Label(label="🖼  " + state()[4], xalign=0)
-        wl.add_css_class("wall")
-        info.append(wl)
-        sl = Gtk.Label(label=stats() or "…", xalign=0)
-        sl.add_css_class("stats")
-        info.append(sl)
-
-        hub["stats"] = sl
+        info.append(icon_label("wallpaper", state()[3], "wall", 20))
+        srow = Gtk.Box(spacing=22)
+        hub["stats"] = srow
+        hub["stat_labels"] = None
+        fill_stats()
+        info.append(srow)
         row = Gtk.Box(spacing=8)
         try:
             cur = open(os.path.join(RT, "furry-niri-mode")).read().strip()
         except OSError:
             cur = "normal"
-        for key, label in MODES:
-            mb = Gtk.Button(label=label)
+        for key, ico, label in MODES:
+            mb = Gtk.Button()
             mb.add_css_class("mode")
             if key == cur:
                 mb.add_css_class("on")
+            bx = Gtk.Box(spacing=6)
+            bx.append(vui.icon(ico, 16, vui.theme()["on_surface"] if key != cur else "#0b0507"))
+            bx.append(Gtk.Label(label=label))
+            mb.set_child(bx)
             mb.connect("clicked", lambda _b, k=key: go(_b, [b("furry-niri-mode"), k]))
             row.append(mb)
-        hint = Gtk.Label(label="Mod+Shift+X — следующий режим", xalign=0)
-        hint.add_css_class("foot")
-        row.append(hint)
+        row.append(lab("Mod+Shift+X — следующий режим", "foot", xalign=0))
         info.append(row)
         card.append(info)
         root.append(card)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        heroes = Gtk.Box(spacing=14, homogeneous=True)
+        _, game, _, _ = state()
+        for ico, name, sub, page, on in (("customize", "КАСТОМИЗАЦИЯ", "обои · оформление · виджеты · настройки", "custom", False),
+                                         ("system", "СИСТЕМА", "сеть · звук · экран · питание · диагностика", "system", False),
+                                         ("game", "ИГРЫ", ("игровой режим ВКЛ · " if game else "") + "лаунчеры · драйверы",
+                                          "games", game)):
+            heroes.append(hero(ico, name, sub, page, on))
+        body.append(heroes)
+        body.append(section("next", "БЫСТРО"))
+        body.append(grid(quick_tiles(), 8))
+        root.append(scroller(body))
+        root.append(lab("Mod+X — открыть / закрыть  ·  Esc — закрыть / назад  ·  Mod+G — игровой режим", "foot"))
+        return root
 
-        grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=6, min_children_per_line=3,
-                           column_spacing=12, row_spacing=12, homogeneous=True)
-        live, game, auto, _, _ = state()
+    def page_custom():
+        root = margins(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12))
+        root.append(header("К А С Т О М И З А Ц И Я"))
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for ico, title, items in custom_sections():
+            body.append(section(ico, title.upper()))
+            body.append(grid(items))
+        root.append(scroller(body))
+        root.append(lab("Esc — закрыть  ·  всё сохраняется сразу", "foot"))
+        return root
 
-        for ico, name, sub, cmd in tiles():
-            btn = Gtk.Button()
-            btn.add_css_class("tile")
-            if (name == "Игровой режим" and game) or (name == "Живые обои" and live) or (name == "Авто-игры" and auto) \
-                    or (name in ("Обои дня", "Интро") and "вкл" in sub and "выкл" not in sub):
-                btn.add_css_class("on")
-            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            for text, cls in ((ico, "ico"), (name, "name"), (sub, "sub")):
-                lab = Gtk.Label(label=text, wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=22)
-                lab.add_css_class(cls)
-                v.append(lab)
-            btn.set_child(v)
-            btn.connect("clicked", go, cmd)
-            grid.append(btn)
-        sc = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        sc.set_child(grid)
-        root.append(sc)
-        f = Gtk.Label(label="Mod+X — открыть / закрыть  ·  Esc — закрыть  ·  Mod+G — игровой режим")
-        f.add_css_class("foot")
-        root.append(f)
-        win.set_child(root)
+    def sectioned(title, sections, extra=None, foot="Esc — назад"):
+        root = margins(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12))
+        root.append(header(title))
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        if extra:
+            body.append(extra)
+        for ico, t, items in sections:
+            body.append(section(ico, t.upper()))
+            body.append(grid(items))
+        root.append(scroller(body))
+        root.append(lab(foot, "foot"))
+        return root
+
+    def page_system():
+        return sectioned("С И С Т Е М А", system_sections())
+
+    def page_games():
+        st = driver_status()
+        card = None
+        if st:
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            card.add_css_class("card")
+            card.append(icon_label("gpu", "Что стоит на этом компьютере", "rowname", 20))
+            fl = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=2, min_children_per_line=1,
+                             column_spacing=24, row_spacing=4)
+            for ok, text in st:
+                ico = "check" if ok else ("close" if ok is False else "next")
+                col = None if ok is not False else vui.theme()["error"]
+                bx = Gtk.Box(spacing=8)
+                bx.append(vui.icon(ico, 16, col))
+                bx.append(Gtk.Label(label=text, xalign=0, wrap=True, css_classes=["stline"]))
+                fl.append(bx)
+            card.append(fl)
+        return sectioned("И Г Р Ы", games_sections(), card,
+                         "Установка открывается в терминале и спросит пароль  ·  Esc — назад")
+
+    # ── blur behind panels ──
+    def page_blur():
+        root = margins(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16))
+        root.append(header("Р А З М Ы Т И Е"))
+        fx = read_fx()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        box.add_css_class("card")
+        box.append(lab("Что происходит с экраном, когда открыто меню (ПКМ по панели), уведомления, звук и другие "
+                       "панели Noctalia. Сила размытия действует и на стеклянные окна.", "sub", wrap=True, xalign=0))
+        pend = {"fx": 0, "st": 0}
+
+        def later(key, fn):
+            if pend[key]:
+                GLib.source_remove(pend[key])
+
+            def run():
+                pend[key] = 0
+                try:
+                    fn()
+                except OSError:
+                    pass
+                return False
+            pend[key] = GLib.timeout_add(300, run)
+
+        row = Gtk.Box(spacing=12)
+        row.append(vui.icon("focus", 22))
+        row.append(lab("Размывать экран за меню", "rowname", xalign=0, hexpand=True))
+        sw = Gtk.Switch(active=bool(fx.get("blur", True)), valign=Gtk.Align.CENTER)
+        row.append(sw)
+        box.append(row)
+
+        def slider(ico, title, lo, hi, val, fmt, marks):
+            r_ = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            r_.append(icon_label(ico, title, "rowname", 20))
+            sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, 1)
+            sc.set_value(val)
+            sc.set_draw_value(True)
+            sc.set_format_value_func(lambda _s, v: fmt(v))
+            sc.set_hexpand(True)
+            for m in marks:
+                sc.add_mark(m, Gtk.PositionType.BOTTOM, fmt(m))
+            r_.append(sc)
+            box.append(r_)
+            return sc
+
+        strength = slider("studio", "Сила размытия", 1, 10, read_strength(), lambda v: f"{v:.0f}", (1, 5, 10))
+        dim = slider("night", "Затемнение", 0, 60, round(fx.get("dim", 0.22) * 100), lambda v: f"{v:.0f}%", (0, 30, 60))
+
+        def save_fx(*_):
+            later("fx", lambda: write_fx({"blur": sw.get_active(), "dim": round(dim.get_value() / 100, 2)}))
+
+        sw.connect("notify::active", save_fx)
+        dim.connect("value-changed", save_fx)
+        strength.connect("value-changed", lambda *_: later("st", lambda: write_strength(int(strength.get_value()))))
+        root.append(box)
+        root.append(lab("Меняется сразу, перезапуск не нужен", "foot"))
+        return root
+
+    # ── window transparency ──
+    def page_opacity():
+        root = margins(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16))
+        root.append(header("П Р О З Р А Ч Н О С Т Ь   О К О Н"))
+        a, i = read_opacity()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        box.add_css_class("card")
+        box.append(lab("Сколько обоев просвечивает сквозь окна (Discord, браузер, Claude, YouTube…). "
+                       "100% — окно полностью непрозрачное. Терминалы и игры не трогаются.", "sub",
+                       wrap=True, xalign=0))
+        pending = {"id": 0}
+        scales = {}
+
+        def apply_now():
+            pending["id"] = 0
+            try:
+                if is_solid():
+                    subprocess.run([b("furry-niri-glass"), "glass"], capture_output=True, timeout=10)
+                write_opacity(scales["a"].get_value() / 100, scales["i"].get_value() / 100)
+            except OSError:
+                pass
+            return False
+
+        def changed(*_):
+            if pending["id"]:
+                GLib.source_remove(pending["id"])
+            pending["id"] = GLib.timeout_add(350, apply_now)
+
+        for key, ico, title, val, lo in (("a", "windows", "Активное окно", a, 30), ("i", "opacity", "Окна на заднем плане", i, 20)):
+            r = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            r.append(icon_label(ico, title, "rowname", 20))
+            sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, 100, 1)
+            sc.set_value(round(val * 100))
+            sc.set_draw_value(True)
+            sc.set_format_value_func(lambda _s, v: f"{v:.0f}%")
+            sc.set_hexpand(True)
+            for mark in (50, 75, 100):
+                sc.add_mark(mark, Gtk.PositionType.BOTTOM, f"{mark}%")
+            sc.connect("value-changed", changed)
+            scales[key] = sc
+            r.append(sc)
+            box.append(r)
+        presets = Gtk.Box(spacing=8)
+        for name, av, iv in (("Стекло", 86, 76), ("Лёгкое стекло", 94, 88), ("Сильное стекло", 75, 62),
+                             ("Без прозрачности", 100, 100)):
+            pb = Gtk.Button(label=name)
+            pb.add_css_class("btn")
+            pb.connect("clicked", lambda _b, av=av, iv=iv: (scales["a"].set_value(av), scales["i"].set_value(iv)))
+            presets.append(pb)
+        box.append(presets)
+        root.append(box)
+        root.append(lab("Меняется сразу, перезапуск не нужен", "foot"))
+        return root
+
+    # ── desktop widget editor ──
+    def page_desk():
+        root = margins(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12))
+        root.append(header("В И Д Ж Е Т Ы   Н А   С Т О Л Е"))
+        d = load_settings()
+        if not d:
+            root.append(lab("Не удалось прочитать настройки Noctalia (~/.config/noctalia/settings.json)", "sub"))
+            return root
+        dw = d.setdefault("desktopWidgets", {})
+        mons = dw.setdefault("monitorWidgets", [])
+        if not mons:
+            mons.append({"name": "eDP-1", "widgets": []})
+        mon = next((m for m in mons if m.get("name") == "eDP-1"), mons[0])
+        ed = {"widgets": copy.deepcopy(mon.get("widgets", [])), "dirty": False}
+
+        def touch():
+            ed["dirty"] = True
+
+        top = Gtk.Box(spacing=10)
+        top.add_css_class("card")
+        sw = Gtk.Switch(active=dw.get("enabled", True), valign=Gtk.Align.CENTER)
+        top.append(vui.icon("eye", 20))
+        top.append(lab("Показывать виджеты", "rowname", xalign=0))
+        top.append(sw)
+        top.append(Gtk.Box(hexpand=True))
+        top.append(lab("Монитор: " + mon.get("name", "?"), "sub"))
+        root.append(top)
+
+        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+
+        def spin(lo, hi, step, val, digits=0, cb=None):
+            s = Gtk.SpinButton.new_with_range(lo, hi, step)
+            s.set_digits(digits)
+            s.set_value(val)
+            s.set_width_chars(5)
+            if cb:
+                s.connect("value-changed", cb)
+            return s
+
+        def dropdown(options, current, cb):
+            dd = Gtk.DropDown.new_from_strings([o[1] for o in options])
+            keys = [o[0] for o in options]
+            dd.set_selected(keys.index(current) if current in keys else 0)
+            dd.connect("notify::selected", lambda w, _p: cb(keys[w.get_selected()]))
+            return dd
+
+        def rebuild():
+            while (c := rows.get_first_child()):
+                rows.remove(c)
+            if not ed["widgets"]:
+                rows.append(lab("На столе пока нет виджетов — добавь снизу", "sub"))
+            for idx, w in enumerate(ed["widgets"]):
+                wid = w.get("id", "Clock")
+                meta = next((t for t in WTYPES if t[0] == wid), (wid, "layout", wid))
+                r = Gtk.Box(spacing=10)
+                r.add_css_class("row")
+                r.append(vui.icon(meta[1], 26))
+                nm = meta[2] + (f" · {dict(STATS).get(w.get('statType', 'CPU'), '')}" if wid == "SystemStat" else "")
+                r.append(lab(nm, "rowname", xalign=0, width_chars=22))
+                for label, key, lo, hi, step, dig, dflt in (("X", "x", 0, 7680, 4, 0, 100), ("Y", "y", 0, 4320, 4, 0, 100),
+                                                            ("Размер", "scale", 0.4, 3.0, 0.05, 2, 1.0)):
+                    r.append(lab(label, "sub"))
+                    r.append(spin(lo, hi, step, float(w.get(key, dflt)), dig,
+                                  lambda s, w=w, key=key, dig=dig: (w.__setitem__(key, round(s.get_value(), 2) if dig else int(s.get_value())), touch())))
+                if wid == "SystemStat":
+                    r.append(dropdown(STATS, w.get("statType", "CPU"), lambda v, w=w: (w.__setitem__("statType", v), touch(), rebuild())))
+                elif wid == "Clock":
+                    r.append(dropdown(CLOCKS, w.get("clockStyle", "digital"), lambda v, w=w: (w.__setitem__("clockStyle", v), touch())))
+                bg = Gtk.CheckButton(label="Фон", active=w.get("showBackground", True))
+                bg.connect("toggled", lambda c, w=w: (w.__setitem__("showBackground", c.get_active()), touch()))
+                r.append(bg)
+                r.append(Gtk.Box(hexpand=True))
+                rm = Gtk.Button()
+                rm.add_css_class("back")
+                rm.set_child(vui.icon("trash", 18))
+                rm.set_tooltip_text("Убрать виджет")
+                rm.connect("clicked", lambda _b, i=idx: (ed["widgets"].pop(i), touch(), rebuild()))
+                r.append(rm)
+                rows.append(r)
+
+        rebuild()
+        root.append(scroller(rows))
+
+        # add / save / move / layouts
+        status = lab("", "foot", xalign=0)
+
+        def defaults_for(wid):
+            dflt = {"Clock": {"clockStyle": "digital", "clockColor": "none", "useCustomFont": False, "customFont": "",
+                              "format": "HH:mm\\nd MMMM yyyy"},
+                    "MediaPlayer": {"visualizerType": "linear", "hideMode": "visible", "showButtons": True,
+                                    "showAlbumArt": True, "showVisualizer": True},
+                    "Weather": {},
+                    "SystemStat": {"statType": "CPU", "diskPath": "/", "layout": "bottom"},
+                    "AudioVisualizer": {"width": 320, "height": 72, "visualizerType": "linear", "hideWhenIdle": False,
+                                        "colorName": "primary"}}.get(wid, {})
+            n = len(ed["widgets"])
+            return {"id": wid, "x": 120 + 40 * n, "y": 120 + 40 * n, "scale": 1.0, "showBackground": True,
+                    "roundedCorners": True, **dflt}
+
+        def save(*_, widgets=True):
+            """Re-reads settings.json first: positions you dragged with the mouse are never overwritten
+            unless you changed the widgets here in the editor."""
+            d2 = load_settings()
+            if d2 is None:
+                status.set_label("Не удалось прочитать настройки Noctalia")
+                return None
+            dw2 = d2.setdefault("desktopWidgets", {})
+            dw2["enabled"] = sw.get_active()
+            if widgets and ed["dirty"]:
+                ms = dw2.setdefault("monitorWidgets", [])
+                m2 = next((m for m in ms if m.get("name") == mon.get("name")), None)
+                if m2 is None:
+                    m2 = {"name": mon.get("name", "eDP-1")}
+                    ms.append(m2)
+                m2["widgets"] = copy.deepcopy(ed["widgets"])
+                ed["dirty"] = False
+            save_settings(d2)
+            status.set_label("Сохранено — виджеты уже на столе")
+            return d2
+
+        bar = Gtk.Box(spacing=8)
+        bar.add_css_class("card")
+        add_dd = Gtk.DropDown.new_from_strings([t[2] for t in WTYPES])
+        bar.append(add_dd)
+        addb = Gtk.Button()
+        addb.add_css_class("btn")
+        bx = Gtk.Box(spacing=6)
+        bx.append(vui.icon("plus", 16, vui.theme()["on_surface"]))
+        bx.append(Gtk.Label(label="Добавить"))
+        addb.set_child(bx)
+        addb.connect("clicked", lambda *_: (ed["widgets"].append(defaults_for(WTYPES[add_dd.get_selected()][0])), touch(), rebuild()))
+        bar.append(addb)
+        bar.append(Gtk.Box(hexpand=True))
+
+        def ibtn(ico, text, cb, accent=False):
+            bt = Gtk.Button()
+            bt.add_css_class("btn")
+            if accent:
+                bt.add_css_class("accent")
+            bx = Gtk.Box(spacing=6)
+            bx.append(vui.icon(ico, 16, None if not accent else "#0b0507"))
+            bx.append(Gtk.Label(label=text))
+            bt.set_child(bx)
+            bt.connect("clicked", cb)
+            return bt
+
+        def move(*_):
+            if ed["dirty"]:
+                save()
+            hide()
+            run_cmd(qs("desktopWidgets", "edit"))
+
+        bar.append(ibtn("move", "Двигать мышкой", move))
+        bar.append(ibtn("save", "Сохранить", save, accent=True))
+        root.append(bar)
+
+        # layouts (presets)
+        lay = Gtk.Box(spacing=8)
+        lay.add_css_class("card")
+        lay.append(vui.icon("layout", 20))
+        lay.append(lab("Раскладки", "rowname"))
+        os.makedirs(LAYOUTS, exist_ok=True)
+        names = sorted(os.path.splitext(f)[0] for f in os.listdir(LAYOUTS) if f.endswith(".json"))
+        lay_dd = Gtk.DropDown.new_from_strings(names or ["— нет сохранённых —"])
+        lay.append(lay_dd)
+
+        def load_layout(*_):
+            if not names:
+                return
+            try:
+                ed["widgets"] = json.load(open(os.path.join(LAYOUTS, names[lay_dd.get_selected()] + ".json")))
+                touch()
+                rebuild()
+                status.set_label("Раскладка загружена — нажми «Сохранить», чтобы поставить её на стол")
+            except (OSError, ValueError):
+                status.set_label("Не удалось открыть раскладку")
+
+        def del_layout(*_):
+            if names:
+                try:
+                    os.remove(os.path.join(LAYOUTS, names[lay_dd.get_selected()] + ".json"))
+                except OSError:
+                    pass
+                open_page("desk")
+
+        lay.append(ibtn("folder", "Загрузить", load_layout))
+        lay.append(ibtn("trash", "Удалить", del_layout))
+        lay.append(Gtk.Box(hexpand=True))
+        ent = Gtk.Entry(placeholder_text="название новой раскладки")
+        lay.append(ent)
+
+        def save_layout(*_):
+            nm = re.sub(r"[^\w \-]", "", ent.get_text()).strip()
+            if not nm:
+                status.set_label("Введи название раскладки")
+                return
+            cur = load_settings() or {}
+            src = ed["widgets"] if ed["dirty"] else next(
+                (m.get("widgets", []) for m in cur.get("desktopWidgets", {}).get("monitorWidgets", [])
+                 if m.get("name") == mon.get("name")), ed["widgets"])  # the layout as it is on the desk right now
+            json.dump(src, open(os.path.join(LAYOUTS, nm + ".json"), "w"), indent=2, ensure_ascii=False)
+            if ed["dirty"]:
+                save()
+            open_page("desk")
+
+        lay.append(ibtn("save", "Сохранить как раскладку", save_layout))
+        root.append(lay)
+        sw.connect("notify::active", lambda *_: run_cmd(qs("desktopWidgets", "enable" if sw.get_active() else "disable")))
+        root.append(status)
+        return root
+
+    PAGES = {"home": page_home, "custom": page_custom, "opacity": page_opacity, "desk": page_desk,
+             "system": page_system, "games": page_games, "blur": page_blur}
+
+    def fill_stats():
+        row = hub.get("stats")
+        if not row:
+            return
+        data = stats()
+        labels = hub.get("stat_labels")
+        if labels and [k for k, _ in data] == hub.get("stat_keys"):
+            for lb, (_, text) in zip(labels, data):
+                if lb.get_label() != text:
+                    lb.set_label(text)
+            return
+        while (c := row.get_first_child()):
+            row.remove(c)
+        labels = []
+        for ico, text in data:
+            bx = icon_label(ico, text, "stat", 16, 6)
+            labels.append(bx.get_last_child())
+            row.append(bx)
+        hub["stat_labels"], hub["stat_keys"] = labels, [k for k, _ in data]
+
+    def open_page(name):
+        stack = hub["stack"]
+        old = stack.get_child_by_name(name)
+        if old:
+            stack.remove(old)
+        stack.add_named(PAGES[name](), name)
+        stack.set_visible_child_name(name)
+        hub["page"] = name
+
+    def tick():
+        if hub["win"] and hub["win"].get_visible() and hub["page"] == "home":
+            fill_stats()
+        return True
+
+    def fit(win):
+        w, h = 1320, 840
+        try:
+            g = Gdk.Display.get_default().get_monitors().get_item(0).get_geometry()
+            w, h = min(w, int(g.width * 0.94)), min(h, int(g.height * 0.88))
+        except (AttributeError, TypeError):
+            pass
+        win.set_default_size(w, h)
 
     def hide():
         win = hub["win"]
@@ -343,25 +1032,40 @@ def main(mode="toggle"):
             GLib.source_remove(hub["timer"])
             hub["timer"] = 0
 
-    def show():
+    def show(page="home"):
         win = hub["win"]
-        css.load_from_data(dynamic_css(), -1)  # always matches the active wallpaper colors
-        build(win)  # fresh: tiles show the current state (live on/off, game mode, …)
+        css.load_from_data(dynamic_css(), -1)
+        stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=180)
+        hub["stack"] = stack
+        win.set_child(stack)
+        open_page(page)
         fit(win)
-        stats()
-        hub["timer"] = GLib.timeout_add(1500, tick)
+        if not hub["timer"]:
+            hub["timer"] = GLib.timeout_add(1500, tick)
         hub["shown"] = GLib.get_monotonic_time() / 1e6
         win.present()
 
-    def toggle():
+    def maybe_restart(page):
         if os.path.exists(me) and os.path.getmtime(me) != born:  # the rice was updated: restart with the new code
-            os.execv(sys.executable, [sys.executable, me, "show"])
+            os.execv(sys.executable, [sys.executable, me, page if page in ("custom", "desk", "system", "games") else "show"])
+
+    def toggle():
+        maybe_restart("show")
         win = hub["win"]
         if win.get_visible():
-            if GLib.get_monotonic_time() / 1e6 - hub["shown"] > 0.4:  # a double click doesn't close it right away
+            if GLib.get_monotonic_time() / 1e6 - hub["shown"] > 0.4:
                 hide()
         else:
-            show()
+            show("home")
+        return True
+
+    def jump():
+        try:
+            page = open(os.path.join(RT, "furry-niri-hub.page")).read().strip()
+        except OSError:
+            page = "custom"
+        maybe_restart(page)
+        show(page if page in PAGES else "custom")
         return True
 
     def activate(a):
@@ -369,25 +1073,55 @@ def main(mode="toggle"):
             return
         win = Gtk.ApplicationWindow(application=a, title="✝ Vendetta OS")
         hub["win"] = win
-        win.connect("close-request", lambda *_: (hide(), True)[1])  # hide, stay in the background
+        win.connect("close-request", lambda *_: (hide(), True)[1])
         key = Gtk.EventControllerKey()
-        key.connect("key-pressed", lambda _c, kv, *_: (hide(), True)[1] if kv == Gdk.KEY_Escape else False)
+
+        def on_key(_c, kv, *_):
+            if kv == Gdk.KEY_Escape:
+                if hub["page"] in ("opacity", "desk", "blur"):
+                    open_page("custom")
+                elif hub["page"] in ("custom", "system", "games"):
+                    open_page("home")
+                else:
+                    hide()
+                return True
+            return False
+        key.connect("key-pressed", on_key)
         win.add_controller(key)
-        a.hold()  # keep running with the window hidden
+        a.hold()
         try:
+            gi.require_version("GLibUnix", "2.0")
             from gi.repository import GLibUnix
             GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, toggle)
-        except ImportError:
+            GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, jump)
+        except (ImportError, ValueError, AttributeError):
             GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, toggle)
-        if not hidden or early:
-            show()
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, jump)
+        def prewarm(names=list(vui.names())):
+            col = vui.theme()["primary"]
+            for _ in range(6):  # a few per idle slot: never blocks the UI
+                if not names:
+                    return False
+                n = names.pop()
+                for size in (16, 18, 20, 22, 26, 34, 52):
+                    try:
+                        vui.texture(n, col, size)
+                    except GLib.Error:
+                        pass
+            return True
+        GLib.idle_add(prewarm, priority=GLib.PRIORITY_LOW)
+        if 2 in early:
+            jump()
+        elif not hidden or early:
+            show(start_page)
 
     app.connect("activate", activate)
     app.run([])
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] in (["-h"], ["--help"]):
+    arg = sys.argv[1] if len(sys.argv) > 1 else ""
+    if arg in ("-h", "--help"):
         print(__doc__)
     else:
-        main(sys.argv[1] if sys.argv[1:2] in (["daemon"], ["show"]) else "toggle")
+        main(arg if arg in ("daemon", "show", "custom", "desk", "system", "games") else "toggle")

@@ -16,7 +16,8 @@ include "./cfg/misc.kdl"
 include optional=true "./cfg/glitch-anim.kdl"
 include optional=true "./cfg/user.kdl"
 
-include "noctalia.kdl"
+
+include "./noctalia.kdl"
 
 // ✝ glow, glass hover ring (from the wallpaper colors) — after noctalia.kdl so it wins
 include optional=true "./cfg/switcher-glow.kdl"

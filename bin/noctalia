@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# ✝ Noctalia compatibility shim: Noctalia v5 commands -> Noctalia on Quickshell (qs -c noctalia-shell).
+#   noctalia                 -> start the shell (stays as a process named "noctalia", so `pgrep -x noctalia` keeps working)
+#   noctalia msg <v5 cmd>    -> the matching `qs -c noctalia-shell ipc call ...`
+#   noctalia dmenu -p TEXT   -> fuzzel --dmenu
+# Your furry-niri-* scripts call these v5 commands; this file keeps them working.
+
+QS=(qs -c noctalia-shell)
+ipc() { "${QS[@]}" ipc call "$@"; }
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}/noctalia"
+SETTINGS="$CFG/settings.json"
+
+set_json() { # set_json '<python expr on d>'
+    python3 - "$SETTINGS" "$1" <<'PY'
+import json, sys, os
+p, expr = sys.argv[1], sys.argv[2]
+d = json.load(open(p))
+exec(expr)
+tmp = p + ".tmp"
+json.dump(d, open(tmp, "w"), indent=2, ensure_ascii=False)
+os.replace(tmp, p)
+PY
+}
+
+palette_to_scheme() { # v5 palette (palettes/NAME.json) -> v4 color scheme (colorschemes/NAME/NAME.json)
+    python3 - "$CFG" "$1" <<'PY'
+import json, sys, os
+cfg, name = sys.argv[1], sys.argv[2]
+src = os.path.join(cfg, "palettes", name + ".json")
+if not os.path.exists(src):
+    sys.exit(0)
+p = json.load(open(src))
+KM = {"primary": "mPrimary", "on_primary": "mOnPrimary", "secondary": "mSecondary", "on_secondary": "mOnSecondary",
+      "tertiary": "mTertiary", "on_tertiary": "mOnTertiary", "error": "mError", "on_error": "mOnError",
+      "surface": "mSurface", "on_surface": "mOnSurface", "surface_container": "mSurfaceVariant",
+      "on_surface_variant": "mOnSurfaceVariant", "outline_variant": "mOutline", "shadow": "mShadow",
+      "hover": "mHover", "on_hover": "mOnHover"}
+TM = {"cursor_text": "cursorText", "selection_bg": "selectionBg", "selection_fg": "selectionFg"}
+out = {}
+for mode in ("dark", "light"):
+    s = p.get(mode, {})
+    o = {KM[k]: v for k, v in s.items() if k in KM}
+    o["terminal"] = {TM.get(k, k): v for k, v in s.get("terminal", {}).items()}
+    out[mode] = o
+d = os.path.join(cfg, "colorschemes", name)
+os.makedirs(d, exist_ok=True)
+json.dump(out, open(os.path.join(d, name + ".json"), "w"), indent=2)
+PY
+}
+
+if [ $# -eq 0 ]; then
+    # run as a child so this process (named "noctalia") lives as long as the shell
+    "${QS[@]}" &
+    child=$!
+    trap 'kill $child 2>/dev/null' TERM INT
+    wait $child
+    exit $?
+fi
+
+case "$1" in
+dmenu)
+    shift
+    prompt=""
+    while [ $# -gt 0 ]; do
+        case "$1" in -p) prompt="$2"; shift 2 ;; *) shift ;; esac
+    done
+    # menus show no emoji (Vendetta look); the script still gets back its original line
+    mapfile -t lines
+    idx=$(printf '%s\n' "${lines[@]}" | python3 -c '
+import sys, os
+sys.path.insert(0, os.path.expanduser("~/.local/bin"))
+try:
+    from vendetta_ui import strip_emoji
+except ImportError:
+    strip_emoji = lambda t: t
+for l in sys.stdin.read().splitlines():
+    print(strip_emoji(l) or l)
+' | fuzzel --dmenu --index ${prompt:+-p "$(python3 -c 'import sys,os; sys.path.insert(0, os.path.expanduser("~/.local/bin")); from vendetta_ui import strip_emoji; print(strip_emoji(sys.argv[1]))' "$prompt" 2>/dev/null || echo "$prompt"): "})
+    [ -n "$idx" ] && [ "$idx" -ge 0 ] 2>/dev/null && printf '%s\n' "${lines[$idx]}"
+    exit 0
+    ;;
+msg) shift ;;
+*) exec "${QS[@]}" "$@" ;;
+esac
+
+cmd="$1"; shift
+case "$cmd" in
+panel-toggle)
+    case "$1" in
+    launcher) ipc launcher toggle ;;
+    control-center) ipc controlCenter toggle ;;
+    wallpaper) ipc wallpaper toggle ;;
+    clipboard) ipc launcher clipboard ;;
+    session) ipc sessionMenu toggle ;;
+    *) ipc controlCenter toggle ;;
+    esac ;;
+settings-toggle) ipc settings toggle ;;
+session) [ "$1" = lock ] && ipc lockScreen lock ;;
+theme-mode-toggle) ipc darkMode toggle ;;
+window-switcher) ipc launcher windows ;;
+volume-up) ipc volume increase ;;
+volume-down) ipc volume decrease ;;
+volume-mute) ipc volume muteOutput ;;
+mic-mute) ipc volume muteInput ;;
+brightness-up) ipc brightness increase ;;
+brightness-down) ipc brightness decrease ;;
+media)
+    case "$1" in
+    toggle) ipc media playPause ;; next) ipc media next ;; previous) ipc media previous ;;
+    pause) ipc media pause ;; stop) ipc media stop ;; play) ipc media play ;;
+    esac ;;
+screenshot-region) niri msg action screenshot ;;
+screenshot-fullscreen) niri msg action screenshot-screen ;;
+screenshot-window) niri msg action screenshot-window ;;
+notification-show) notify-send -a Noctalia "$1" "${2:-}" ;;
+notification-dnd-set) [ "$1" = on ] && ipc notifications enableDND || ipc notifications disableDND ;;
+wallpaper-get) ipc wallpaper get "" ;;
+wallpaper-set) ipc wallpaper set "$1" "" ;;
+wallpaper-random) ipc wallpaper random "" ;;
+color-scheme-set)
+    src="$1"; arg="${2:-}"
+    if [ "$src" = wallpaper ]; then
+        set_json "d['colorSchemes']['useWallpaperColors']=True; d['colorSchemes']['generationMethod']='${arg:-vibrant}'"
+    else
+        palette_to_scheme "$arg"
+        set_json "d['colorSchemes']['useWallpaperColors']=False; d['colorSchemes']['predefinedScheme']='$arg'"
+        sleep 0.5
+        ipc colorScheme set "$arg"
+    fi ;;
+desktop-widgets-hide) ipc desktopWidgets disable ;;
+desktop-widgets-show) ipc desktopWidgets enable ;;
+desktop-widgets-toggle) ipc desktopWidgets toggle ;;
+desktop-widgets-toggle-edit) ipc desktopWidgets edit ;;
+nightlight-force-toggle) ipc nightLight toggle ;;
+caffeine-enable) ipc idleInhibitor enable ;;
+caffeine-disable) ipc idleInhibitor disable ;;
+templates-apply|config-reload) : ;; # Quickshell Noctalia regenerates/reloads by itself
+*) echo "noctalia shim: unknown v5 command '$cmd' (ignored)" >&2 ;;
+esac
+exit 0

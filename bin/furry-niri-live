@@ -39,7 +39,7 @@ CUR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "furry-niri-live
 TOML = os.path.join(CFG, "noctalia", "config.toml")
 VIDEO_EXT = (".mp4", ".webm", ".mkv", ".mov", ".avi", ".m4v", ".gif")
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
-MPV_OPTS = "no-audio loop-file=inf hwdec=auto-safe panscan=1.0 vf=fps=30 profile=fast"
+MPV_OPTS = "no-audio loop-file=inf hwdec=auto-safe panscan=1.0 profile=fast framedrop=vo video-sync=display-desync"
 
 
 def run(*cmd, inp=None, timeout=300):
@@ -95,8 +95,8 @@ def automation(on):
     if new_s == s:
         return
     open(TOML, "w").write(new_s)
-    if run("pgrep", "-x", "noctalia"):
-        run("noctalia", "msg", "config-reload")
+    if run("pgrep", "-f", "noctalia-shell"):
+        run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "config-reload")
 
 
 def stop():
@@ -182,7 +182,7 @@ def guard():
         game = game_running()
         pids = run("pgrep", "-x", "mpvpaper").splitlines()
         playing = bool(pids)
-        pid = run("pgrep", "-x", "noctalia")
+        pid = run("pgrep", "-f", "noctalia-shell")
         if game:
             if not os.path.exists(GAME_FLAG):
                 open(GAME_FLAG, "w").write("1")
@@ -227,15 +227,15 @@ def play(video, quiet=False):
         stop()
         open(CUR, "w").write(video + "\n")  # before wallpaper-set: the hook must know this change is ours
         poster = poster_for(video)
-        if poster and run("pgrep", "-x", "noctalia"):
+        if poster and run("pgrep", "-f", "noctalia-shell"):
             if not os.path.exists(STATE):
-                cur = run("noctalia", "msg", "wallpaper-get")
+                cur = run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "wallpaper-get")
                 if cur:
                     os.makedirs(os.path.dirname(PREV), exist_ok=True)
                     open(PREV, "w").write(cur + "\n")
-            cur_wall = run("noctalia", "msg", "wallpaper-get")
+            cur_wall = run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "wallpaper-get")
             if cur_wall != poster:
-                run("noctalia", "msg", "wallpaper-set", poster)  # colors follow the video
+                run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "wallpaper-set", poster)  # colors follow the video
         automation(False)
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         open(STATE, "w").write(video + "\n")
@@ -263,9 +263,9 @@ def off():
     except OSError:
         prev = ""
     # the same picture stays, just still; only the special live videos' own pictures go back to the old wallpaper
-    cur = run("noctalia", "msg", "wallpaper-get") if run("pgrep", "-x", "noctalia") else ""
+    cur = run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "wallpaper-get") if run("pgrep", "-f", "noctalia-shell") else ""
     if prev and os.path.exists(prev) and cur and os.path.dirname(cur) != WALLS:
-        run("noctalia", "msg", "wallpaper-set", prev)
+        run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "wallpaper-set", prev)
     notify("🖼 Анимация обоев выключена", "Включить снова: кнопка 🎞 на панели")
 
 
@@ -286,7 +286,7 @@ def toggle():
         last = "single"
     if last == "shuffle":
         return start_shuffle()
-    wall = run("noctalia", "msg", "wallpaper-get") if run("pgrep", "-x", "noctalia") else ""
+    wall = run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "wallpaper-get") if run("pgrep", "-f", "noctalia-shell") else ""
     want = [v for v in videos() if wall and stem(v) == stem(wall)]
     if not want and wall and os.path.dirname(wall) == WALLS:
         notify("⏳ Делаю живую версию", pretty(wall))
@@ -320,8 +320,8 @@ def menu():
     items = head + items
     vids = [None] * len(head) + vids
     items.append("⏹  Выключить живые обои")
-    if run("pgrep", "-x", "noctalia"):
-        ch = run("noctalia", "dmenu", "-p", "Живые обои", inp="\n".join(items))
+    if run("pgrep", "-f", "noctalia-shell"):
+        ch = run(os.path.expanduser("~/.local/bin/noctalia"), "dmenu", "-p", "Живые обои", inp="\n".join(items))
     else:
         ch = run("fuzzel", "--dmenu", "-p", "Живые обои: ", inp="\n".join(items))
     if not ch:
@@ -369,7 +369,7 @@ def add_image(src):
                 os.replace(dst + ".part.tmp", dst)
             except OSError as e:
                 return notify("➕ Не получилось скопировать", str(e))
-    if not run("pgrep", "-x", "noctalia"):
+    if not run("pgrep", "-f", "noctalia-shell"):
         return notify("➕ Картинка добавлена", pretty(dst) + " — выбери её в 🖼 Обои, когда запустится Noctalia")
     if os.path.exists(STATE):  # a video is playing: stop it, so the picture is what you see (first, so the hook won't animate it)
         stop_shuffle()
@@ -381,7 +381,7 @@ def add_image(src):
         run("pkill", "-f", "furry-niri-live guard")
         stop()
         automation(True)
-    run("noctalia", "msg", "wallpaper-set", dst)  # colors follow it (furry-niri-color hook)
+    run(os.path.expanduser("~/.local/bin/noctalia"), "msg", "wallpaper-set", dst)  # colors follow it (furry-niri-color hook)
     notify("🖼 Твоя картинка на обоях: " + pretty(dst), "Она теперь всегда в 🖼 Обои (✝ Hub) и в автосмене обоев")
 
 
@@ -549,7 +549,7 @@ def main():
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if v == "shuffle" or os.path.exists(v):
             for _ in range(20):  # wait for the session / Noctalia
-                if run("pgrep", "-x", "noctalia"):
+                if run("pgrep", "-f", "noctalia-shell"):
                     break
                 time.sleep(1)
             for _ in range(30):  # wait until Noctalia's picture is really on screen, so the video lands on top of it

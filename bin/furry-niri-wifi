@@ -277,6 +277,8 @@ def launch_gui():
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, GLib, Gtk
+    __import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").path.realpath(__file__)))
+    import vendetta_ui as _vui; _vui.install()
 
     css = Gtk.CssProvider()
     css.load_from_data(dynamic_css(), -1)
